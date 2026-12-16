@@ -12,12 +12,22 @@ measuring, screenshots) and export:
 |---|---|
 | `<label>.step` | exact geometry (STEP AP242). **Use this file for Formlabs PreForm.** |
 | `<label>.stl` | triangle mesh, max. chordal deviation 0.001 mm, coordinates in mm |
-| `<label>_blueprint.pdf` | 4 × A4: views, sections A–A, B–B, C–C, details Y and Z, parameters, notes (ISO 5457 / 7200 / 128 / 129-1, first-angle projection) |
+| `<label>_blueprint.pdf` | 5 × A4: views (first-angle), section A–A, sections B–B and C–C, details Z and Y, parameters and general notes |
 | `<label>_report.txt` | check report: validation, thinnest walls, all parameters, changes from the Base Model |
 | `<label>_parameters.json` | all parameters – load it again with *Load parameters* |
 
 The label (for example `p10 d2 a0.5 w0.5`) is built from period, diameter, amplitude and wall
 thickness. It names the files, fills the title block and is engraved on the part.
+
+## Drawing standards
+
+The detail drawing follows ISO 5457 (A4 sheet, frame with 20 mm filing margin, centring marks, grid
+reference), ISO 7200 (title block, 180 mm wide; legal owner, creator, approver, status and material can
+be entered on the page), ISO 128-2/-3 (line group 0.5, sections, hatching, cutting planes, detail
+views), ISO 5456-2 (first-angle projection), ISO 5455 (scales 20:1 … 1:10), ISO 129-1 (dimensioning,
+which replaced DIN 406-10/-11/-12: values in mm without unit, Ø and R, dimension lines 10 mm from the
+outline and 7 mm apart, smaller dimensions inside) and ISO 3098 (lettering). Tolerancing ISO 8015 and
+ISO 14405-1 are stated; no tolerances are specified. In Switzerland these standards apply as SN EN ISO.
 
 ## Uploaded connectors
 
