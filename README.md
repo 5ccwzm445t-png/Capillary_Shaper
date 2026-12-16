@@ -4,8 +4,8 @@ Parametric generator for the 3D-printed capillary test body. It runs completely 
 the CAD kernel (OpenCASCADE via [replicad](https://replicad.xyz)) is compiled to WebAssembly, so
 nothing is uploaded to a server and no installation is needed.
 
-Start from the **Urmodell** (`original/Urmodell.step`). Every field shows its Urmodell value. Change
-any value, see the change animated on the Urmodell, inspect the result in the 3D viewer (sections,
+Start from the **Base Model** (`original/Urmodell.step`). Every field shows its Base Model value. Change
+any value, see the change animated on the Base Model, inspect the result in the 3D viewer (sections,
 measuring, screenshots) and export:
 
 | File | Content |
@@ -13,7 +13,7 @@ measuring, screenshots) and export:
 | `<label>.step` | exact geometry (STEP AP242). **Use this file for Formlabs PreForm.** |
 | `<label>.stl` | triangle mesh, max. chordal deviation 0.001 mm, coordinates in mm |
 | `<label>_blueprint.pdf` | 4 × A4: views, sections A–A, B–B, C–C, details Y and Z, parameters, notes (ISO 5457 / 7200 / 128 / 129-1, first-angle projection) |
-| `<label>_report.txt` | check report: validation, thinnest walls, all parameters, changes from the Urmodell |
+| `<label>_report.txt` | check report: validation, thinnest walls, all parameters, changes from the Base Model |
 | `<label>_parameters.json` | all parameters – load it again with *Load parameters* |
 
 The label (for example `p10 d2 a0.5 w0.5`) is built from period, diameter, amplitude and wall
@@ -64,9 +64,9 @@ Dependency versions are pinned so the same parameters always give the same geome
 
 ## Accuracy
 
-The default parameters rebuild the Urmodell with a volume deviation of 0.033 mm³ in 43 972 mm³
+The default parameters rebuild the Base Model with a volume deviation of 0.033 mm³ in 43 972 mm³
 (the rest is the font outline of the engraving). Differences on purpose: the four sensor holes are
-M4 with the ISO 2306 tap drill Ø3.3 (Urmodell Ø3.5), and the engraving adds `a`.
+M4 with the ISO 2306 tap drill Ø3.3 (Base Model Ø3.5), and the engraving adds `a`.
 
 ## Third-party software
 

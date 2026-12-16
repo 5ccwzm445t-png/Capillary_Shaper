@@ -16,7 +16,7 @@ export const THREADS = {
 };
 export const holeDia = (h) => (h.thread === "custom" ? h.dia : THREADS[h.thread]);
 
-// ---------------------------------------------------------------- defaults = Urmodell
+// ---------------------------------------------------------------- defaults = Base Model
 export function defaults() {
   return {
     units: "mm",

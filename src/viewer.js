@@ -52,6 +52,7 @@ export class Viewer {
     this.camera.add(new THREE.PointLight(0xffffff, 0.0));
     this.scene.add(this.camera);
     this.groups = {};
+    this.xray = false;
     this.clipPlanes = [];
     this.radius = 60;
     this.animators = new Set();
@@ -113,8 +114,29 @@ export class Viewer {
     g.userData.style = style;
     this.groups[name] = g;
     this.scene.add(g);
+    if (this.xray && style.xray !== false) this.applyXray(g, true);
     this.request();
     return g;
+  }
+  // see-through mode: solids become glassy so internal channels show through the walls
+  setXray(on) {
+    this.xray = on;
+    for (const g of Object.values(this.groups)) if (g.userData.style?.xray !== false) this.applyXray(g, on);
+    this.request();
+  }
+  applyXray(g, on) {
+    const st = g.userData.style || {};
+    for (const o of g.children) {
+      if (o.isMesh && o.material.side === THREE.BackSide) { o.visible = !on; continue; }
+      if (o.isMesh) {
+        const op = st.opacity ?? 1;
+        o.material.transparent = on || op < 1; o.material.opacity = on ? 0.26 : op;
+        o.material.depthWrite = !o.material.transparent; o.material.side = on ? THREE.DoubleSide : THREE.FrontSide;
+        o.material.needsUpdate = true;
+      } else if (o.isLineSegments) {
+        o.material.opacity = on ? 0.9 : st.edgeOpacity ?? 0.55;
+      }
+    }
   }
   setClip(axis, value = 0, flip = false) {
     this.clipPlanes.length = 0;
@@ -157,7 +179,7 @@ export class Viewer {
     const p = new THREE.Vector2(((ev.clientX - rect.left) / rect.width) * 2 - 1, -((ev.clientY - rect.top) / rect.height) * 2 + 1);
     const rc = new THREE.Raycaster(); rc.setFromCamera(p, this.camera);
     const objs = [];
-    for (const n of names) this.groups[n]?.children.forEach((o) => { if (o.isMesh) objs.push(o); });
+    for (const n of names) this.groups[n]?.children.forEach((o) => { if (o.isMesh && o.visible) objs.push(o); });
     const hits = rc.intersectObjects(objs, false).filter((h) => this.clipPlanes.every((pl) => pl.distanceToPoint(h.point) >= -1e-6));
     return hits[0] || null;
   }
@@ -188,7 +210,7 @@ export function makeViewer(host, opts) {
     return {
       failed: true, groups: {}, animators: new Set(), radius: 60, clipPlanes: [],
       scene: { add() {}, remove() {} }, controls: { _moved: false }, renderer: { domElement: host },
-      add() {}, clear() {}, view() {}, setClip() {}, request() {}, bounds: () => box, pick: () => null, screenshot: () => null,
+      add() {}, clear() {}, view() {}, setXray() {}, setClip() {}, request() {}, bounds: () => box, pick: () => null, screenshot: () => null,
     };
   }
 }

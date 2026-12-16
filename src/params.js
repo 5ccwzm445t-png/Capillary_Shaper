@@ -1,6 +1,6 @@
 // Capillary Shaper – parameter catalogue: titles, descriptions and explanation animations.
 // kind: len | angle | bool | thread | count. path: dotted path into the parameter object.
-// ex: explanation – names of features to show, how to change the Urmodell, camera, clip plane.
+// ex: explanation – names of features to show, how to change the Base Model, camera, clip plane.
 
 export const GROUPS = [
   { id: "body", title: "Body", intro: "Outer block. All outer dimensions stay symmetric to the centre axes." },
@@ -36,7 +36,7 @@ export const PARAMS = [
     desc: "Height of a crest above the wave centre line. The wave is built from tangent circular arcs; their radius follows from p and a. a = 0 gives a straight capillary.",
     ex: { names: ["capillary", "inlets"], mod: (P) => { P.capillary.a = 2; }, view: "front", clip: "y" } },
   { path: "capillary.centered", group: "capillary", title: "Centred in height", kind: "bool",
-    desc: "On: the wave centre line lies exactly at half the body height. Off: it is shifted by the offset below (Urmodell: 1 mm below the centre).",
+    desc: "On: the wave centre line lies exactly at half the body height. Off: it is shifted by the offset below (Base Model: 1 mm below the centre).",
     ex: { names: ["capillary", "inlets"], mod: (P) => { P.capillary.centered = true; }, view: "front", clip: "y" } },
   { path: "capillary.offset", group: "capillary", title: "Offset from centre", kind: "len", showIf: (P) => !P.capillary.centered,
     desc: "Vertical distance of the wave centre line from half the body height. Negative = downwards.",
@@ -46,7 +46,7 @@ export const PARAMS = [
     desc: "On: rectangular pocket for the magneto-optical sensor. Off: closed wall at this place (the sensor holes are removed too).",
     ex: { names: ["cutout", "sensorHoles"], mod: (P) => { P.sensor.enabled = false; }, view: "front", highlight: true } },
   { path: "sensor.w", group: "sensor", title: "Wall to capillary", sym: "w", kind: "len", showIf: (P) => P.sensor.enabled,
-    desc: "Wall thickness between the capillary and the floor of the cutout (Urmodell 0.5 mm). The body widens symmetrically on both sides when w grows.",
+    desc: "Wall thickness between the capillary and the floor of the cutout (Base Model 0.5 mm). The body widens symmetrically on both sides when w grows.",
     ex: { names: ["cutout", "capillary", "body"], mod: (P) => { P.sensor.w = 2.5; }, view: "side", clip: "x" } },
   { path: "sensor.depth", group: "sensor", title: "Cutout depth", kind: "len", showIf: (P) => P.sensor.enabled,
     desc: "Depth of the pocket, from the sensor face to its floor. Linked to the thickness: T = d + 2·w + 2·depth.",
@@ -64,7 +64,7 @@ export const PARAMS = [
     desc: "Taper of the upper and lower walls of the cutout, measured from the perpendicular.",
     ex: { names: ["cutout"], mod: (P) => { P.sensor.draftTB = 25; }, view: "side", clip: "x" } },
   { path: "sensor.centered", group: "sensor", title: "Centred in height", kind: "bool", showIf: (P) => P.sensor.enabled,
-    desc: "On: the cutout is centred at half the body height (Urmodell). Off: shift it by the offset below.",
+    desc: "On: the cutout is centred at half the body height (Base Model). Off: shift it by the offset below.",
     ex: { names: ["cutout", "sensorHoles"], mod: (P) => { P.sensor.centered = false; P.sensor.offset = 4; }, view: "front" } },
   { path: "sensor.offset", group: "sensor", title: "Offset from centre", kind: "len", showIf: (P) => P.sensor.enabled && !P.sensor.centered,
     desc: "Vertical shift of the cutout (and its screw holes) from half the body height. Positive = upwards.",
@@ -77,7 +77,7 @@ export const PARAMS = [
     desc: "Switch single holes off (left and right as seen from the sensor side). A switched-off hole is filled with material.",
     ex: { names: ["sensorHoles"], mod: (P) => { P.sensor.holes.on = [false, true, true, true]; }, view: "front", highlight: true } },
   { path: "sensor.holes.angle", group: "sensorHoles", title: "Angle", kind: "angle", showIf: (P) => P.sensor.enabled,
-    desc: "Angle of the hole axis to the sensor face, seen from above (Urmodell 45°).",
+    desc: "Angle of the hole axis to the sensor face, seen from above (Base Model 45°).",
     ex: { names: ["sensorHoles", "cutout"], mod: (P) => { P.sensor.holes.angle = 65; }, view: "top", clip: "z" } },
   { path: "sensor.holes.axisX", group: "sensorHoles", title: "Axis offset", kind: "len", showIf: (P) => P.sensor.enabled,
     desc: "Distance from the body centre to the point where a hole axis crosses the capillary mid-plane (seen from above).",
@@ -115,7 +115,7 @@ export const PARAMS = [
     desc: "Height of the connector above the body.",
     ex: { names: ["connector"], mod: (P) => { P.connector.height = 16; }, view: "front", outer: true } },
   { path: "connector.portWiden", group: "connector", title: "Port widening at top", kind: "len", showIf: (P) => P.connector.source === "default",
-    desc: "The gas port in the connector is a cone. Its top diameter = main inlet diameter + this value (Urmodell: 1 + 1 = Ø2). It follows the main inlet diameter. 0 gives a straight bore.",
+    desc: "The gas port in the connector is a cone. Its top diameter = main inlet diameter + this value (Base Model: 1 + 1 = Ø2). It follows the main inlet diameter. 0 gives a straight bore.",
     ex: { names: ["connectorVoids"], mod: (P) => { P.connector.portWiden = 3; }, view: "front", clip: "y" } },
   { path: "connector.holes.thread", group: "connector", title: "Screw thread", kind: "thread", showIf: (P) => P.connector.source === "default",
     desc: "Thread of the four screw holes in the connector top (tap drill diameter).",
@@ -147,7 +147,7 @@ export const PARAMS = [
     desc: "Engrave the label on the sensor side.",
     ex: { names: ["engraving"], mod: (P) => { P.engraving.enabled = false; }, view: "front", highlight: true } },
   { path: "engraving.size", group: "engraving", title: "Text size", kind: "len", showIf: (P) => P.engraving.enabled,
-    desc: "Font size (Open Sans). The Urmodell uses 3.833 mm, which gives digits about 2.8 mm high.",
+    desc: "Font size (Open Sans). The Base Model uses 3.833 mm, which gives digits about 2.8 mm high.",
     ex: { names: ["engraving"], mod: (P) => { P.engraving.size = 5.5; }, view: "front" } },
   { path: "engraving.depth", group: "engraving", title: "Depth", kind: "len", showIf: (P) => P.engraving.enabled,
     desc: "Engraving depth into the sensor face.",
@@ -162,6 +162,6 @@ export const INLET_EX = {
   desc: "Each gas inlet ends on a wave crest. Crest 0 is the crest at the body centre; crest 3 is three periods further out. In pair mode every entry creates a symmetric pair (±crest). Longer inlets can get a larger diameter so the flow stays equal; Equalize flow suggests diameters with Hagen–Poiseuille (resistance ∝ length / d⁴).",
 };
 export const UPLOAD_EX = {
-  connector: "Upload a STEP model with the same kind of body and another connector. Everything above the top face of its body is used as the connector and placed on this body. The main port must be on the centre axis.",
+  connector: "Upload a STEP model (one solid, mm, Z up, capillary along X) with another connector. The body is found from its two flat end faces; everything above the body top is used as the connector and placed on this body at the same position relative to the body centre. A port funnel that reaches below the body top is taken along. The gas port must lie on the vertical axis of the main inlet.",
   inlets: "Upload a STEP model with other gas-inlet routing. The routing (its corner points and bend radius) is read from the mid-plane and scaled to this model: horizontally to the target crest, vertically between the top face and the crest. The inlets stay in the middle of the thickness.",
 };

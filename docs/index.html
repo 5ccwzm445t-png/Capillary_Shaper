@@ -44,7 +44,7 @@ label.file{display:inline-flex;align-items:center}
     <button type="button" data-units="mm" aria-pressed="true">mm</button>
     <button type="button" data-units="in" aria-pressed="false">inch</button>
   </div>
-  <button type="button" class="btn ghost" id="urmStep">Urmodell STEP</button>
+  <button type="button" class="btn ghost" id="urmStep">Base Model STEP</button>
   <label class="btn ghost file">Load parameters<input type="file" id="loadJson" accept=".json,application/json" hidden></label>
   <button type="button" class="btn ghost" id="resetAll">Reset all</button>
 </header>
@@ -87,14 +87,15 @@ label.file{display:inline-flex;align-items:center}
 @media (max-width:979px){.layout{grid-template-columns:1fr}.stage{position:sticky;top:0;height:46vh;order:0;z-index:5}.stage-panel{padding:10px 14px}.stage-panel p{font-size:14px;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}.stage-panel h2{font-size:18px}.work{order:1}}
 </style>
 <main class="layout">
-  <aside class="stage" id="stage" aria-label="Urmodell and explanations">
+  <aside class="stage" id="stage" aria-label="Base Model and explanations">
     <div id="stageView"></div>
     <div class="stage-panel">
       <div class="stage-head">
         <div class="seg sm" role="group" aria-label="Show in this view">
           <button type="button" data-smode="live" aria-pressed="true">Your model</button>
-          <button type="button" data-smode="urm" aria-pressed="false">Urmodell</button>
+          <button type="button" data-smode="urm" aria-pressed="false">Base Model</button>
         </div>
+        <label class="tsw"><span class="switch sm"><input type="checkbox" id="stageXray" role="switch" aria-label="Transparent model"><span class="knob"></span></span>Transparent</label>
         <div class="mini" role="group" aria-label="Views">
           <button type="button" data-sview="iso">Iso</button><button type="button" data-sview="front">Front</button><button type="button" data-sview="top">Top</button><button type="button" data-sview="side">Side</button>
         </div>
@@ -108,7 +109,7 @@ label.file{display:inline-flex;align-items:center}
         <div class="lhead"><h2 id="exTitle"></h2><button type="button" class="btn ghost sm" id="helpBack">Back to your model</button></div>
         <p id="exDesc"></p>
         <div id="exVals"></div>
-        <div class="legend"><span><i style="background:var(--blue)"></i>Urmodell</span><span><i style="background:var(--red)"></i>Change</span><span id="exNote"></span></div>
+        <div class="legend"><span><i style="background:var(--blue)"></i>Base Model</span><span><i style="background:var(--red)"></i>Change</span><span id="exNote"></span></div>
       </div>
     </div>
   </aside>
@@ -116,7 +117,7 @@ label.file{display:inline-flex;align-items:center}
   <div class="work">
     <section class="intro">
       <h1>Shape the capillary test body</h1>
-      <p>Every field shows the Urmodell value. Type your own value – there are no limits and no steps. The view beside the fields shows your model with all changes so far. Click ⓘ for an explanation animated on the Urmodell. Below, measure your model and export STEP, STL and blueprint.</p>
+      <p><b>All values already filled in come from the Base Model</b> – the original STEP model this tool starts from. Type your own value – there are no limits and no steps. The view beside the fields shows your model with all changes so far. Click ⓘ for an explanation animated on the Base Model. Below, measure your model and export STEP, STL and blueprint.</p>
       <div class="status" id="status" data-kind="busy">
         <div class="row"><span id="statusText">Loading…</span><span class="chiplabel">Label <b id="label">p10 d2 a0.5 w0.5</b></span></div>
         <div class="track"><div id="loadBar"></div></div>
@@ -124,7 +125,8 @@ label.file{display:inline-flex;align-items:center}
     </section>
 
 <style>
-#groups{display:grid;gap:16px;margin-top:22px}
+#groups{display:grid;gap:16px;margin-top:10px}
+.basenote{margin:22px 0 0;padding:10px 14px;border:1px solid var(--line);border-left:3px solid var(--blue);border-radius:10px;background:var(--panel);color:var(--muted);font-size:14.5px}
 .card{border:1px solid var(--line);border-radius:var(--r);background:var(--panel);padding:18px 18px 14px}
 .card h2{font-size:21px}
 .gintro{color:var(--muted);font-size:14.5px;margin:6px 0 12px}
@@ -157,6 +159,9 @@ label.file{display:inline-flex;align-items:center}
 .switch input:checked+.knob::after{transform:translateX(22px);background:#fff}
 .switch input:focus-visible+.knob{outline:2px solid var(--blue2);outline-offset:2px}
 .prow:has(.switch){grid-template-columns:minmax(0,1fr) auto auto}
+.tsw{display:inline-flex;align-items:center;gap:8px;font-size:14px;color:var(--muted);cursor:pointer}
+.switch.sm{width:42px;height:24px}.switch.sm .knob::after{width:18px;height:18px}.switch.sm input:checked+.knob::after{transform:translateX(18px)}
+.tsw:has(input:checked){color:var(--ink)}
 .chips{display:flex;flex-wrap:wrap;gap:6px;margin:2px 0 4px}
 .chip{border:1px solid var(--line);background:#081528;border-radius:999px;padding:6px 12px;cursor:pointer;color:var(--muted);min-height:36px;font-size:14px}
 .chip[aria-pressed=true]{background:var(--blue3);border-color:var(--blue);color:#fff}
@@ -178,6 +183,7 @@ label.file{display:inline-flex;align-items:center}
 .uact{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
 .uname{color:var(--blue2);font-size:14px}
 </style>
+    <p class="basenote">Prefilled values = Base Model. A blue dot marks a value you changed; ↺ sets it back to the Base Model value.</p>
     <div id="groups"></div>
   </div>
 </main>
@@ -251,6 +257,7 @@ footer{max-width:1440px;margin:0 auto;padding:20px clamp(14px,3vw,28px) 40px;col
         <div class="grp" role="group" aria-label="View"><button type="button" data-view="iso">Iso</button><button type="button" data-view="front">Front</button><button type="button" data-view="top">Top</button><button type="button" data-view="side">Side</button><button type="button" data-view="back">Back</button></div>
         <div class="grp"><label>Section <select id="secAxis" aria-label="Section plane"><option value="off">off</option><option value="x">X (across)</option><option value="y">Y (mid-plane)</option><option value="z">Z (horizontal)</option></select></label>
           <input type="range" id="secPos" disabled aria-label="Section position"><label><input type="checkbox" id="secFlip">flip</label><span id="secVal"></span></div>
+        <div class="grp"><label class="tsw"><span class="switch sm"><input type="checkbox" id="rvXray" role="switch" aria-label="Transparent model"><span class="knob"></span></span>Transparent</label></div>
         <div class="grp"><label><input type="checkbox" id="tMeasure">Measure</label><label><input type="checkbox" id="tEdges" checked>Edges</label></div>
         <div class="grp"><button type="button" id="shot">Screenshot PNG</button><label><input type="checkbox" id="shotWhite">white background</label></div>
       </div>

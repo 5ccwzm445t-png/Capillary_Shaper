@@ -39,8 +39,24 @@ function surfInfo(OC, face) {
 
 const bboxOf = (s) => { const b = s.boundingBox.bounds; return { min: b[0], max: b[1] }; };
 
-// Body top plane: the upward planar level with the largest face area.
+// Body top: found from the two flat end faces of the block (normal ±X at the x extremes).
+// Their upper edge is the body top, their middle the body centre. This works whatever the
+// connector looks like (a wide flange can have more upward area than the body top itself).
 export function findBodyTop(R, OC, shape) {
+  const bb = bboxOf(shape), ends = [];
+  for (const f of shape.faces) {
+    const s = surfInfo(OC, f);
+    if (s.type !== "plane" || Math.abs(Math.abs(s.n[0]) - 1) > 1e-6) continue;
+    const b = bboxOf(f);
+    if (Math.abs(b.min[0] - bb.min[0]) < 1e-3 || Math.abs(b.max[0] - bb.max[0]) < 1e-3) ends.push(b);
+  }
+  if (ends.length) {
+    const zTop = Math.max(...ends.map((b) => b.max[2]));
+    const y0 = Math.min(...ends.map((b) => b.min[1])), y1 = Math.max(...ends.map((b) => b.max[1]));
+    const z0 = Math.min(...ends.map((b) => b.min[2]));
+    return { z: zTop, cx: (bb.min[0] + bb.max[0]) / 2, cy: (y0 + y1) / 2, zBottom: z0, from: "end faces" };
+  }
+  // fallback: the upward planar level with the largest area
   const levels = new Map();
   for (const f of shape.faces) {
     const s = surfInfo(OC, f);
@@ -51,20 +67,49 @@ export function findBodyTop(R, OC, shape) {
   }
   let best = null;
   for (const [z, e] of levels) if (!best || e.area > best.e.area) best = { z, e };
-  if (!best) throw new Error("No horizontal top face found in the uploaded model.");
-  const bb = { min: [Infinity, Infinity], max: [-Infinity, -Infinity] };
-  for (const f of best.e.faces) { const b = bboxOf(f); for (const i of [0, 1]) { bb.min[i] = Math.min(bb.min[i], b.min[i]); bb.max[i] = Math.max(bb.max[i], b.max[i]); } }
-  return { z: best.z, cx: (bb.min[0] + bb.max[0]) / 2, cy: (bb.min[1] + bb.max[1]) / 2 };
+  if (!best) throw new Error("No body found: the model needs a block with flat end faces at both ends of the capillary (along X).");
+  return { z: best.z, cx: (bb.min[0] + bb.max[0]) / 2, cy: (bb.min[1] + bb.max[1]) / 2, from: "largest upward face" };
 }
 
-// Connector = everything above the body top. Returned in model coordinates for a body of height H.
+// Connector = everything above the body top, plus the part of its gas port that reaches below the
+// body top (a funnel or fillet at the port bottom). Returned in model coordinates for a body of height H.
 export function extractConnector(R, OC, shape, H) {
   const top = findBodyTop(R, OC, shape);
   const b = bboxOf(shape);
-  if (b.max[2] - top.z < 0.05) throw new Error("The uploaded model has nothing above its body top face (no connector found).");
+  if (b.max[2] - top.z < 0.05) throw new Error("Nothing above the top face of the body: the model has no connector. The connector must stand on the top face (+Z).");
   const keep = R.makeBox([b.min[0] - 1, b.min[1] - 1, top.z], [b.max[0] + 1, b.max[1] + 1, b.max[2] + 1]);
-  const solid = shape.intersect(keep).translate([-top.cx, -top.cy, H / 2 - top.z]);
-  return { solid, voids: [], info: { height: b.max[2] - top.z } };
+  const move = [-top.cx, -top.cy, H / 2 - top.z];
+  const solid = shape.clone().intersect(keep).translate(move);
+  // the uploaded model's main inlet radius: smallest cylinder on the axis that reaches the body top from below
+  const onAxis = (fb) => Math.hypot((fb.min[0] + fb.max[0]) / 2 - top.cx, (fb.min[1] + fb.max[1]) / 2 - top.cy) <= 0.05;
+  let rMain = Infinity;
+  for (const f of shape.faces) {
+    const s = surfInfo(OC, f), fb = bboxOf(f);
+    if (s.type === "cyl" && Math.abs(s.dir[2]) > 0.999 && onAxis(fb) && fb.min[2] < top.z - 1e-3 && fb.max[2] <= top.z + 1e-3) rMain = Math.min(rMain, s.r);
+  }
+  // port faces that start at the body top and continue downwards (funnel, fillet, counterbore), wider than the main inlet
+  let zLow = top.z, rTop = 0;
+  for (const f of shape.faces) {
+    const s = surfInfo(OC, f);
+    if (!["cyl", "torus", "cone", "other"].includes(s.type)) continue;
+    const fb = bboxOf(f);
+    if (fb.max[2] < top.z - 1e-3 || fb.min[2] >= top.z - 1e-3) continue;
+    const cx = (fb.min[0] + fb.max[0]) / 2 - top.cx, cy = (fb.min[1] + fb.max[1]) / 2 - top.cy;
+    const w = Math.max(fb.max[0] - fb.min[0], fb.max[1] - fb.min[1]);
+    if (Math.hypot(cx, cy) > 0.05 || w > 20) continue; // only rotationally symmetric faces on the axis
+    if (w / 2 <= (isFinite(rMain) ? rMain : 0) + 0.05) continue; // the plain main inlet is not part of the port
+    zLow = Math.min(zLow, fb.min[2]); rTop = Math.max(rTop, w / 2);
+  }
+  const voids = [];
+  let portBelow = 0;
+  if (zLow < top.z - 1e-3) {
+    const depth = top.z - zLow;
+    const region = R.makeCylinder(rTop + 0.5, depth + 0.02, [top.cx, top.cy, zLow - 0.01], [0, 0, 1]);
+    const v = region.cut(shape.clone());
+    if (R.measureVolume(v) > 1e-6) { voids.push(v.translate(move)); portBelow = depth; }
+  }
+  const cb = solid.boundingBox.bounds;
+  return { solid, voids, info: { height: b.max[2] - top.z, width: cb[1][0] - cb[0][0], depth: cb[1][1] - cb[0][1], portBelow, topFrom: top.from } };
 }
 
 // Gas-inlet routing template from an uploaded model.

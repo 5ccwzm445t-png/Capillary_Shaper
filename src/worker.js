@@ -221,7 +221,7 @@ async function handle(msg) {
     const shape = await R.importSTEP(new Blob([msg.buffer]));
     const test = extractConnector(R, OC, shape.clone(), 30);
     uploadedConnectorShape = shape; uploadedConnectorName = msg.name + ":" + msg.buffer.byteLength; last = null;
-    return post({ id, ok: true, height: test.info.height });
+    return post({ id, ok: true, height: test.info.height, width: Math.max(test.info.width, test.info.depth), portBelow: test.info.portBelow });
   }
   if (type === "clearConnector") { uploadedConnectorShape = null; uploadedConnectorName = ""; last = null; return post({ id, ok: true }); }
   if (type === "uploadInlets") {

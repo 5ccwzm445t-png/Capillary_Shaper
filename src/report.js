@@ -2,7 +2,7 @@
 import { defaults, holeDia, inletCrests, inletDiaFor, INCH } from "./model.js";
 import { fmtLen } from "./blueprint.js";
 
-export const VERSION = "1.1";
+export const VERSION = "1.3";
 export const STL_SETTINGS = { tolerance: 0.001, angularTolerance: 0.05 };
 
 const flat = (o, pre = "") => Object.entries(o).flatMap(([k, v]) =>
@@ -92,8 +92,8 @@ export function makeReport(P, D, ctx) {
   for (const [g, n, v] of paramRows(P, D)) line(`  ${(g + " – " + n).padEnd(52)} ${v}`);
   line("");
   const ch = changedFromUrmodell(P);
-  line(`CHANGES FROM THE URMODELL (${ch.length})`);
-  if (!ch.length) line("  none – geometry equals the Urmodell (except sensor holes: M4 ISO tap drill Ø3.3 instead of Ø3.5)");
+  line(`CHANGES FROM THE BASE MODEL (${ch.length})`);
+  if (!ch.length) line("  none – geometry equals the Base Model (except sensor holes: M4 ISO tap drill Ø3.3 instead of Ø3.5)");
   for (const c of ch) line(`  ${c}`);
   return L.join("\n");
 }

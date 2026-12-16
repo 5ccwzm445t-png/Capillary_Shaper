@@ -59,7 +59,7 @@ function onProgress(m) {
   setStatus("busy", m.stage === "starting" ? "Starting the CAD engine…" : `Loading the CAD engine: ${mb} MB${pct !== null ? ` (${pct} %)` : ""}`);
 }
 
-// ------------------------------------------------------------------ stage (Urmodell + explanations)
+// ------------------------------------------------------------------ stage (Base Model + explanations)
 const stage = makeViewer($("#stageView"));
 let urmodellMesh = null;
 async function loadUrmodell() {
@@ -77,7 +77,7 @@ async function loadUrmodell() {
 function showUrmodell(style = {}) {
   stage.add("urm", urmodellMesh, { color: COLORS.body, edgeColor: COLORS.edge, edgeOpacity: 0.5, ...style });
 }
-// the stage shows "live" (your model with all changes), "urm" (Urmodell) or "help" (explanation animation)
+// the stage shows "live" (your model with all changes), "urm" (Base Model) or "help" (explanation animation)
 let stageMode = "live", liveMesh = null, stageFitted = false;
 function clearStage() { exToken++; stage.animators.clear(); stage.setClip(null); for (const n of Object.keys(stage.groups)) stage.clear(n); activeRow?.classList.remove("active"); }
 function setStageMode(mode) {
@@ -86,7 +86,7 @@ function setStageMode(mode) {
   document.querySelectorAll("[data-smode]").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.smode === mode)));
   $("#helpPane").hidden = mode !== "help";
   $("#livePane").hidden = mode === "help";
-  if (mode === "urm") { showUrmodell(); stage.view("iso"); $("#liveTitle").textContent = "Urmodell"; $("#liveSub").textContent = "The original STEP model – every field starts with its value."; }
+  if (mode === "urm") { showUrmodell(); stage.view("iso"); $("#liveTitle").textContent = "Base Model"; $("#liveSub").textContent = "The original STEP model – every field starts with its value."; }
   if (mode === "live") { $("#liveTitle").textContent = "Your model"; renderLive(true); }
 }
 function renderLive(fit = false) {
@@ -118,8 +118,8 @@ async function explain(def, row) {
   // example values
   if (def.path && !def.path.startsWith("$") && def.kind !== "holes") {
     const a = getPath(before, def.path), b = getPath(after, def.path);
-    if (a !== b) $("#exVals").textContent = `Urmodell ${fmtVal(def, a)}  →  example ${fmtVal(def, b)}`;
-  } else if (def.path === "$thickness") $("#exVals").textContent = `Urmodell ${fmtLen(derive(before).T)} ${unit()}  →  example ${fmtLen(derive(after).T)} ${unit()}`;
+    if (a !== b) $("#exVals").textContent = `Base Model ${fmtVal(def, a)}  →  example ${fmtVal(def, b)}`;
+  } else if (def.path === "$thickness") $("#exVals").textContent = `Base Model ${fmtLen(derive(before).T)} ${unit()}  →  example ${fmtLen(derive(after).T)} ${unit()}`;
   let data = exCache.get(def.title + def.path);
   try {
     if (!data) { data = await call("features", { before, after, names: ex.names, diff: !!ex.highlight }); exCache.set(def.title + def.path, data); }
@@ -128,17 +128,17 @@ async function explain(def, row) {
   for (const n of Object.keys(stage.groups)) if (n !== "urm") stage.clear(n);
   const clipAxis = ex.clip || null;
   stage.setClip(clipAxis, ex.clipAt ?? 0.001);
-  showUrmodell(ex.outer ? { opacity: 0.18, edgeOpacity: 0.35, caps: false } : clipAxis ? { clip: true, capColor: 0x274a77 } : { opacity: 0.22, edgeOpacity: 0.4, caps: false });
+  showUrmodell(ex.outer ? { opacity: 0.18, edgeOpacity: 0.35, caps: false, xray: false } : clipAxis ? { clip: true, capColor: 0x274a77, xray: false } : { opacity: 0.22, edgeOpacity: 0.4, caps: false, xray: false });
   const groupsB = [], groupsA = [];
   for (const n of ex.names) {
-    if (!ex.highlight && data.before[n]) groupsB.push(stage.add("b_" + n, data.before[n], { color: COLORS.before, opacity: 0.85, edgeColor: 0xbfe0ff, edgeOpacity: 0.9, caps: false, order: 2 }));
-    if (!ex.highlight && data.after[n]) groupsA.push(stage.add("a_" + n, data.after[n], { color: COLORS.after, opacity: 0.85, edgeColor: 0xffc2c8, edgeOpacity: 0.9, caps: false, order: 3 }));
+    if (!ex.highlight && data.before[n]) groupsB.push(stage.add("b_" + n, data.before[n], { color: COLORS.before, opacity: 0.85, edgeColor: 0xbfe0ff, edgeOpacity: 0.9, caps: false, order: 2, xray: false }));
+    if (!ex.highlight && data.after[n]) groupsA.push(stage.add("a_" + n, data.after[n], { color: COLORS.after, opacity: 0.85, edgeColor: 0xffc2c8, edgeOpacity: 0.9, caps: false, order: 3, xray: false }));
   }
   if (ex.highlight) {
     // removal: before = removed material only (computed in the worker), after = what stays
     for (const n of ex.names) {
-      if (data.before[n]) groupsA.push(stage.add("a_" + n, data.before[n], { color: COLORS.after, opacity: 0.85, edgeColor: 0xffc2c8, caps: false, order: 3 }));
-      if (data.after[n]) groupsB.push(stage.add("b_" + n, data.after[n], { color: COLORS.before, opacity: 0.75, edgeColor: 0xbfe0ff, caps: false, order: 2 }));
+      if (data.before[n]) groupsA.push(stage.add("a_" + n, data.before[n], { color: COLORS.after, opacity: 0.85, edgeColor: 0xffc2c8, caps: false, order: 3, xray: false }));
+      if (data.after[n]) groupsB.push(stage.add("b_" + n, data.after[n], { color: COLORS.before, opacity: 0.75, edgeColor: 0xbfe0ff, caps: false, order: 2, xray: false }));
     }
   }
   const setOp = (g, v) => g.traverse((o) => { if (o.material) { o.material.opacity = o.isLineSegments ? Math.min(0.95, v + 0.1) : v; o.material.transparent = true; o.material.depthWrite = false; } });
@@ -151,7 +151,7 @@ async function explain(def, row) {
     return !reduce;
   });
   stage.view(ex.view || "iso", ex.outer ? undefined : ["urm"]);
-  $("#exNote").textContent = ex.highlight ? "Shown on the Urmodell. Red: what disappears when you switch this." : "Shown on the Urmodell. Blue: Urmodell value. Red: an example change.";
+  $("#exNote").textContent = ex.highlight ? "Shown on the Base Model. Red: what disappears when you switch this." : "Shown on the Base Model. Blue: Base Model value. Red: an example change.";
 }
 function fmtVal(def, v) {
   if (def.kind === "len") return `${fmtLen(v)} ${unit()}`;
@@ -185,7 +185,7 @@ function paramRow(def) {
   const row = el("div", { class: "prow", "data-path": def.path });
   row.append(el("div", { class: "pt" }, title, info));
   let input;
-  const reset = el("button", { class: "rst", type: "button", title: "Back to the Urmodell value", "aria-label": "Reset " + def.title, text: "↺", onclick: () => { setValue(def, urValue(def)); } });
+  const reset = el("button", { class: "rst", type: "button", title: "Back to the Base Model value", "aria-label": "Reset " + def.title, text: "↺", onclick: () => { setValue(def, urValue(def)); } });
   if (def.kind === "len" || def.kind === "angle") {
     input = el("input", { type: "text", inputmode: "decimal", autocomplete: "off", spellcheck: "false", "aria-label": def.title });
     input.addEventListener("input", () => { const v = parseNum(input.value); if (v === null) { input.classList.add("bad"); return; } input.classList.remove("bad"); commit(def, def.kind === "len" ? fromDisp(v) : v, false); });
@@ -358,7 +358,7 @@ function uploadBox(kind) {
     const buf = await f.arrayBuffer();
     name.textContent = "Reading " + f.name + "…";
     try {
-      if (kind === "connector") { const r = await call("uploadConnector", { buffer: buf, name: f.name }, [buf]); connectorName = f.name; P.connector.source = "upload"; toast(`Connector taken from ${f.name} (height ${fmtLen(r.height)} ${unit()}).`); }
+      if (kind === "connector") { const r = await call("uploadConnector", { buffer: buf, name: f.name }, [buf]); connectorName = f.name; P.connector.source = "upload"; toast(`Connector taken from ${f.name}: height ${fmtLen(r.height)}, width ${fmtLen(r.width)} ${unit()}${r.portBelow > 0 ? `, port funnel ${fmtLen(r.portBelow)} ${unit()} below the body top taken along` : ""}.`); }
       else { const r = await call("uploadInlets", { buffer: buf }, [buf]); inletName = f.name; P.inlets.path = r.template.path; if (r.template.bendR) P.inlets.bendR = +r.template.bendR.toFixed(4); toast(`Inlet routing taken from ${f.name}: ${r.template.path.length} corner point${r.template.path.length === 1 ? "" : "s"}.`); }
       changed(); refreshForm();
     } catch (e) { name.textContent = ""; toast("This STEP file could not be used: " + e.message, true); }
@@ -510,14 +510,14 @@ $("#shot").addEventListener("click", () => {
   if (!url) return toast("Screenshots need the 3D view, which is unavailable in this browser.", true);
   fetch(url).then((r) => r.blob()).then((b) => saveFile(`${derive(P).fileBase}_view.png`, "image/png", b));
 });
-$("#urmStep").addEventListener("click", async () => { const r = await fetch("assets/Urmodell.step.txt"); saveFile("Urmodell.step", "model/step", await r.blob()); });
+$("#urmStep").addEventListener("click", async () => { const r = await fetch("assets/Urmodell.step.txt"); saveFile("Base_Model.step", "model/step", await r.blob()); });
 $("#loadJson").addEventListener("change", async (e) => {
   const f = e.target.files[0]; if (!f) return;
   try { const j = JSON.parse(await f.text()); const np = j.parameters || j; const base = defaults(); P = Object.assign(base, np); if (P.connector.source === "upload" && !connectorName) P.connector.source = "default"; changed(); refreshForm(); toast("Parameters loaded from " + f.name + "."); }
   catch (err) { toast("This file is not a Capillary Shaper parameter file.", true); }
   e.target.value = "";
 });
-$("#resetAll").addEventListener("click", () => { const u = P.units; P = defaults(); P.units = u; clearUpload("connector"); changed(); refreshForm(); toast("All parameters are back at the Urmodell values."); });
+$("#resetAll").addEventListener("click", () => { const u = P.units; P = defaults(); P.units = u; clearUpload("connector"); changed(); refreshForm(); toast("All parameters are back at the Base Model values."); });
 document.querySelectorAll("[data-units]").forEach((b) => b.addEventListener("click", () => { P.units = b.dataset.units; refreshForm(); changed(); }));
 // blueprint preview
 $("#bpPreview").addEventListener("click", async (e) => {
@@ -543,8 +543,10 @@ $("#helpBack").addEventListener("click", () => setStageMode("live"));
 $("#secAxis").addEventListener("change", updateSectionRange);
 $("#secPos").addEventListener("input", updateSectionRange);
 $("#secFlip").addEventListener("change", updateSectionRange);
-$("#tEdges").addEventListener("change", () => { const g = rv.groups.model; g?.traverse((o) => { if (o.isLineSegments) o.material.opacity = $("#tEdges").checked ? 0.55 : 0; }); rv.request(); });
+$("#tEdges").addEventListener("change", () => { const g = rv.groups.model; g?.traverse((o) => { if (o.isLineSegments) o.material.opacity = $("#tEdges").checked ? (rv.xray ? 0.9 : 0.55) : 0; }); rv.request(); });
 $("#tMeasure").addEventListener("change", clearMeasure);
+$("#stageXray").addEventListener("change", (e) => stage.setXray(e.target.checked));
+$("#rvXray").addEventListener("change", (e) => rv.setXray(e.target.checked));
 let toastTimer;
 function toast(t, bad = false) { const b = $("#toast"); b.textContent = t; b.dataset.kind = bad ? "bad" : "ok"; b.hidden = false; clearTimeout(toastTimer); toastTimer = setTimeout(() => (b.hidden = true), 5200); }
 
@@ -552,7 +554,7 @@ window.__cs = { get stage() { return stage; }, get rv() { return rv; } };
 // ------------------------------------------------------------------ start
 renderForm();
 setExports(false);
-loadUrmodell().catch((e) => setStatus("error", "Could not load the Urmodell preview: " + e.message));
+loadUrmodell().catch((e) => setStatus("error", "Could not load the Base Model preview: " + e.message));
 setStatus("busy", "Loading the CAD engine…");
 call("init", { base: document.baseURI }).then((r) => {
   engineReady = true;
