@@ -2,7 +2,7 @@
 // ISO 128 lines, ISO 129-1 dimensioning, first-angle projection ISO 5456-2).
 // Produces paper-space primitives (mm, y down) that render to SVG and to PDF.
 import { drawingToPolylines } from "./draw2d.js";
-import { holeDia, inletCrests, inletDiaFor, INCH } from "./model.js";
+import { holeDia, inletCrests, inletDiaFor, INCH, connectorGeometry } from "./model.js";
 
 const PW = 297, PH = 210; // A4 landscape
 const LW = { thick: 0.5, thin: 0.25, frame: 0.7 };
@@ -276,7 +276,15 @@ export function makeBlueprint(R, B, built, P, meta, buildOpts = {}) {
       const nOn = ch.on.filter(Boolean).length;
       if (nOn) note(VT.p3([-q - hd / 2 * 0.7, -q - hd / 2 * 0.7, 0]), [VT.p3([-conD / 2, 0, 0])[0] + 10, VT.p3([0, -Wmax / 2, 0])[1] - 8], [`Connector: ${nOn}× ${ch.thread} depth ${F(ch.depth)}, chamfer ${F(ch.chamfer)}×45°, vent pocket ${F(ch.vent)}`]);
       note(VT.p3([-(P.inlets.mainDia + C.portWiden) / 2 * 0.7, (P.inlets.mainDia + C.portWiden) / 2 * 0.7, 0]), [VT.p3([-conD / 2, 0, 0])[0] + 10, VT.p3([0, Wmax / 2, 0])[1] + 7], [`Port: cone Ø${F(P.inlets.mainDia + C.portWiden)} → Ø${F(P.inlets.mainDia)} over ${F(C.height)}, chamfer ${F(C.portChamfer)}`]);
-    } else note(VT.p3([0, conD / 2 * 0.7, 0]), [VT.p3([-conD / 2, 0, 0])[0] + 10, VT.p3([0, Wmax / 2, 0])[1] + 7], ["Connector taken from uploaded STEP model"]);
+    } else {
+      const rec = meta.conRec, up = C.upload;
+      if (rec?.mode === "param" && up) {
+        const G = connectorGeometry(rec, up), on = G.holes.filter((h) => h.on);
+        for (const h of on) centreCross(S, VT.p3([h.x, h.y, 0]), s * h.r);
+        if (on.length) note(VT.p3([on[0].x - on[0].r * 0.7, on[0].y - on[0].r * 0.7, 0]), [VT.p3([-conD / 2, 0, 0])[0] + 10, VT.p3([0, -Wmax / 2, 0])[1] - 8], [`Connector: ${on.length}× ${up.holes.thread === "custom" ? "Ø" + F(2 * on[0].r) : up.holes.thread} depth ${F(up.holes.depth)}, positions as uploaded, vent pocket at each hole`]);
+        note(VT.p3([0, conD / 2 * 0.7, 0]), [VT.p3([-conD / 2, 0, 0])[0] + 10, VT.p3([0, Wmax / 2, 0])[1] + 7], [`Connector rebuilt from uploaded STEP profile (${up.outer.map((v) => "Ø" + F(v.dia)).join(", ")})`]);
+      } else note(VT.p3([0, conD / 2 * 0.7, 0]), [VT.p3([-conD / 2, 0, 0])[0] + 10, VT.p3([0, Wmax / 2, 0])[1] + 7], ["Connector taken from uploaded STEP model"]);
+    }
     // side view
     const E = P.endHoles, dE = holeDia(E);
     for (const sz of [1, -1]) for (const sy of [-1, 1]) centreCross(S, VS.p3([0, sy * E.dy, D.zOut + sz * E.dz]), (s * dE) / 2);
@@ -288,7 +296,7 @@ export function makeBlueprint(R, B, built, P, meta, buildOpts = {}) {
     note(VS.p3([E.dy + dE * 0.36, 0, D.zOut + E.dz + dE * 0.36]), [VS.p3([Wmax / 2, 0, 0])[0] + 30, VS.p3([0, 0, H / 2])[1] - 4], [`End faces (both): ${nE}× ${E.thread} depth ${F(E.depth)}, vent pocket ${F(E.vent)} to top/bottom face`]);
     note(VS.p3([-c.d * 0.36, 0, D.zOut - c.d * 0.36]), [VS.p3([Wmax / 2, 0, 0])[0] + 30, VS.p3([0, 0, -H / 2])[1] + 4], [`Capillary outlet Ø${F(c.d)} (both end faces)`]);
     // notes list
-    let ny = VT.p3([0, -Wmax / 2, 0])[1] + 22;
+    let ny = Math.max(VT.p3([0, -Wmax / 2, 0])[1], VT.p3([0, Wmax / 2, 0])[1]) + 7; // below the top view, whatever the connector width
     S.text([24, ny], "Notes", 3.5, { anchor: "start", bold: true });
     notes.forEach((ls, i) => { ls.forEach((l, j) => { ny += 4; S.text([24 + (j ? 6 : 0), ny], (j ? "" : `${i + 1}  `) + l, 2.4, { anchor: "start" }); }); });
     S.text([24, PH - 10 - 4], "First-angle projection (ISO 5456-2). Front view = sensor side.", 2.2, { anchor: "start" });
@@ -308,7 +316,7 @@ export function makeBlueprint(R, B, built, P, meta, buildOpts = {}) {
     for (const face of sectionFaces(R, halfA, 1, EPS)) hatch(S, face.map((pl) => pl.map(VA.p3)));
     S.text([20 + 12, 10 + 12], `A–A (${sc.txt})`, 5, { bold: true, anchor: "start" });
     // wave centre line
-    const wl = []; for (let x = -L / 2; x <= L / 2 + 1e-9; x += L / 400) wl.push(VA.p3([x, 0, D.waveZ(x)]));
+    const wl = D.wavePts(-L / 2, L / 2).map(([x, z]) => VA.p3([x, 0, z]));
     S.poly(wl, LW.thin * 0.7, [8, 1.5, 0.6, 1.5]);
     dimLinear(S, VA.p3([L / 2, 0, -H / 2]), VA.p3([L / 2, 0, D.zm]), -8, `mean line ${F(D.zm + H / 2)}`, { vertical: true });
     dimLinear(S, VA.p3([-L / 2, 0, -H / 2]), VA.p3([-L / 2, 0, D.zOut]), 8, `outlet ${F(D.zOut + H / 2)}`, { vertical: true });
@@ -350,7 +358,7 @@ export function makeBlueprint(R, B, built, P, meta, buildOpts = {}) {
       const det = clipped([-wx, -big, zlo], [wx, EPS, zhi]);
       addProjection(S, R, det, CAM.front, VZ);
       for (const face of sectionFaces(R, det, 1, EPS)) hatch(S, face.map((pl) => pl.map(VZ.p3)), 2.2);
-      const wl = []; for (let x = -wx; x <= wx + 1e-9; x += wx / 200) wl.push(VZ.p3([x, 0, D.waveZ(x)]));
+      const wl = D.wavePts(-wx, wx).map(([x, z]) => VZ.p3([x, 0, z]));
       S.poly(wl, LW.thin * 0.7, [8, 1.5, 0.6, 1.5]);
       S.text([ox - sz * wx, oy - sz * (zhi - D.zm) - 14], `Detail Z (${sz}:1)`, 5, { bold: true, anchor: "start" });
       if (c.a > 0) {

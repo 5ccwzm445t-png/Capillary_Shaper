@@ -2,13 +2,15 @@
 import { defaults, holeDia, inletCrests, inletDiaFor, INCH } from "./model.js";
 import { fmtLen } from "./blueprint.js";
 
-export const VERSION = "1.3";
+export const VERSION = "1.5";
 export const STL_SETTINGS = { tolerance: 0.001, angularTolerance: 0.05 };
 
+const holeDiaOf = (h) => holeDia(h);
+const flatAll = (o, pre = "") => Object.entries(o).flatMap(([k, v]) => (v && typeof v === "object" ? flatAll(v, pre + k + ".") : [[pre + k, v]]));
 const flat = (o, pre = "") => Object.entries(o).flatMap(([k, v]) =>
   v && typeof v === "object" && !Array.isArray(v) ? flat(v, pre + k + ".") : [[pre + k, v]]);
 
-export function paramRows(P, D) {
+export function paramRows(P, D, con = null) {
   const U = P.units, F = (v) => fmtLen(v, U) + (U === "in" ? " in" : " mm");
   const A = (v) => `${+v.toFixed(3)}°`;
   const on = (arr) => `${arr.filter(Boolean).length} of ${arr.length}`;
@@ -37,7 +39,16 @@ export function paramRows(P, D) {
     ["Connector", "Port cone (bottom → top)", `Ø${fmtLen(P.inlets.mainDia, U)} → Ø${fmtLen(P.inlets.mainDia + C.portWiden, U)}`],
     ["Connector holes", "Thread, holes on", `${C.holes.thread} (Ø${fmtLen(holeDia(C.holes), U)}), ${on(C.holes.on)}`],
     ["Connector holes", "Depth, pitch", `${fmtLen(C.holes.depth, U)}, ${fmtLen(C.holes.pitch, U)}`]);
-  else r.push(["Connector", "Source", "uploaded STEP"]);
+  else {
+    r.push(["Connector", "Source", `uploaded STEP${con?.name ? " (" + con.name + ")" : ""}`]);
+    const up = C.upload, rec = con?.rec;
+    if (up && rec?.mode === "param") {
+      up.outer.forEach((v, k) => r.push(["Connector", up.outer.length > 1 ? `Outer section ${k + 1}: Ø × straight height` : "Outer Ø × straight height", `${fmtLen(v.dia, U)} × ${fmtLen(v.h, U)}`]));
+      up.bore.forEach((v, k) => r.push(["Connector", up.bore.length > 1 ? `Bore ${k + 1} (from top) Ø` : "Bore Ø", F(v.dia)]));
+      if (up.holes) r.push(["Connector holes", "Thread, holes on, depth", `${up.holes.thread === "custom" ? "custom" : up.holes.thread} (Ø${fmtLen(up.holes.thread === "custom" ? up.holes.dia : holeDiaOf(up.holes), U)}), ${on(up.holes.on)}, ${fmtLen(up.holes.depth, U)}`]);
+      else r.push(["Connector holes", "Screw holes", "none in the uploaded connector"]);
+    } else if (rec) r.push(["Connector", "Shape", `used as uploaded (${rec.reason || "not editable"})`]);
+  }
   const I = P.inlets;
   r.push(["Gas inlets", "Main inlet Ø", F(I.mainDia)], ["Gas inlets", "Mode", I.mode === "pairs" ? "symmetric pairs" : "single"],
     ["Gas inlets", "Crests (Ø)", inletCrests(P).map((k) => `${k} (${fmtLen(inletDiaFor(P, k), U)})`).join(", ") || "none"],
@@ -47,12 +58,30 @@ export function paramRows(P, D) {
   return r;
 }
 
-export function changedFromUrmodell(P) {
+export function changedFromUrmodell(P, con = null) {
   const d = new Map(flat(defaults())), out = [];
   for (const [k, v] of flat(P)) {
-    if (k === "units") continue;
+    if (k === "units" || k.startsWith("connector.upload") || (k === "connector.source" && v === "upload")) continue;
     const o = d.get(k);
     if (JSON.stringify(o) !== JSON.stringify(v)) out.push(`${k}: ${JSON.stringify(o)} → ${JSON.stringify(v)}`);
+  }
+  if (P.connector.source === "upload") {
+    out.push(`connector: Base Model connector → ${con?.name || "uploaded STEP"}${con?.rec?.mode === "param" ? " (recognised, editable)" : " (used as uploaded)"}`);
+    // edits against the values read from the uploaded file
+    const up = P.connector.upload, rec = con?.rec;
+    if (up && rec?.mode === "param") {
+      const fileVals = new Map(flatAll({ outer: rec.outer.map((s) => ({ dia: 2 * s.r, h: s.z1 - s.z0 })), bore: rec.bore.map((s) => ({ dia: 2 * s.r })) }));
+      for (const [k, v] of flatAll({ outer: up.outer, bore: up.bore })) {
+        const o = fileVals.get(k);
+        if (typeof v === "number" && Math.abs(v - o) > 1e-6) out.push(`connector.upload.${k}: ${+o.toFixed(6)} (file) → ${v}`);
+      }
+      const h0 = rec.holes[0];
+      if (up.holes && h0) {
+        if (up.holes.thread !== h0.thread) out.push(`connector.upload.holes.thread: ${h0.thread} (file) → ${up.holes.thread}`);
+        if (Math.abs(up.holes.depth - h0.depth) > 1e-6) out.push(`connector.upload.holes.depth: ${+h0.depth.toFixed(6)} (file) → ${up.holes.depth}`);
+        up.holes.on.forEach((v, i) => { if (!v) out.push(`connector.upload.holes: ${rec.holes[i].label} switched off (filled)`); });
+      }
+    }
   }
   return out;
 }
@@ -89,9 +118,9 @@ export function makeReport(P, D, ctx) {
     line(`  ${c.level === "ok" ? "ok  " : c.level.toUpperCase()}  ${F(c.d).padStart(10)}  ${c.name}`);
   line("");
   line("PARAMETERS");
-  for (const [g, n, v] of paramRows(P, D)) line(`  ${(g + " – " + n).padEnd(52)} ${v}`);
+  for (const [g, n, v] of paramRows(P, D, ctx.connector)) line(`  ${(g + " – " + n).padEnd(52)} ${v}`);
   line("");
-  const ch = changedFromUrmodell(P);
+  const ch = changedFromUrmodell(P, ctx.connector);
   line(`CHANGES FROM THE BASE MODEL (${ch.length})`);
   if (!ch.length) line("  none – geometry equals the Base Model (except sensor holes: M4 ISO tap drill Ø3.3 instead of Ø3.5)");
   for (const c of ch) line(`  ${c}`);

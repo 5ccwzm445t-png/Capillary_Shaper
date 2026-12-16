@@ -14,6 +14,14 @@ export const THREADS = {
   "#6-40 UNF": 2.870, "#8-32 UNC": 3.454, "#10-24 UNC": 3.797, "#10-32 UNF": 4.039,
   "1/4-20 UNC": 5.105, "1/4-28 UNF": 5.410,
 };
+// A failure inside the CAD kernel, with the parameters that shape the failing step.
+export class BuildError extends Error {
+  constructor(what, paths) {
+    super(`The model could not be built: the CAD kernel failed while ${what}.`);
+    this.name = "BuildError"; this.what = what; this.paths = paths;
+  }
+}
+
 export const holeDia = (h) => (h.thread === "custom" ? h.dia : THREADS[h.thread]);
 
 // ---------------------------------------------------------------- defaults = Base Model
@@ -35,6 +43,7 @@ export function defaults() {
     connector: {
       source: "default", dia: 16.6, height: 10, chamfer: 0.2, portWiden: 1.0, portChamfer: 0.2,
       holes: { thread: "M3", dia: 2.5, depth: 9, pitch: 8, chamfer: 0.2, vent: 1.0, on: [true, true, true, true] },
+      upload: null, // edits of a recognised uploaded connector: { outer: [{dia, h}], bore: [{dia}], holes: {thread, dia, depth, on} | null }
     },
     inlets: {
       mainDia: 1.0, upperDepth: 3.0, lowerHeight: 6.7857, bendR: 2.0,
@@ -67,10 +76,29 @@ export function derive(P) {
     const v = c.p / 2 - u;
     return zm - c.a + R - Math.sqrt(R * R - v * v);
   };
+  // centre line sampled along the arcs (correct also when the wave curls back, a > R)
+  const wavePts = (x0, x1, per = 24) => {
+    if (c.a <= 0) return [[x0, zm], [x1, zm]];
+    const out = [], zc = zm + c.a, zt = zm - c.a;
+    const k0 = Math.floor(x0 / c.p) - 1, k1 = Math.ceil(x1 / c.p) + 1;
+    const arcs = (x) => {
+      const c1 = zc - R, c2 = zt + R;
+      return [[x, c1, Math.PI / 2, Math.atan2(zm - c1, c.p / 4), -1], [x + c.p / 2, c2, Math.atan2(zm - c2, -c.p / 4), -Math.PI / 2, 1],
+        [x + c.p / 2, c2, -Math.PI / 2, Math.atan2(zm - c2, c.p / 4), 1], [x + c.p, c1, Math.atan2(zm - c1, -c.p / 4), Math.PI / 2, -1]];
+    };
+    for (let k = k0; k < k1; k++) for (const [cx, cz, s0, s1, dir] of arcs(k * c.p)) {
+      let e = s1; if (dir > 0) while (e <= s0) e += 2 * Math.PI; else while (e >= s0) e -= 2 * Math.PI;
+      for (let i = 0; i < per; i++) { const t = s0 + ((e - s0) * i) / per, x = cx + R * Math.cos(t); if (x >= x0 - 1e-9 && x <= x1 + 1e-9) out.push([x, cz + R * Math.sin(t)]); }
+    }
+    return out;
+  };
   const zOut = waveZ(b.length / 2);
+  // does an end face cut the capillary where the wave curls back?
+  let curlAtEnd = false;
+  if (c.a > R) { let u = (((b.length / 2) % c.p) + c.p) % c.p; if (u > c.p / 2) u = c.p - u; const v = c.p / 2 - u; curlAtEnd = (u > c.p / 4 && u < R) || (v > c.p / 4 && v < R); }
   const zs = s.centered ? 0 : s.offset;
   const label = makeLabel(P);
-  return { T, zm, R, waveZ, zOut, zs, yFloor: c.d / 2 + s.w, label, fileBase: label.replace(/ /g, "_") };
+  return { T, zm, R, waveZ, wavePts, curlAtEnd, zOut, zs, yFloor: c.d / 2 + s.w, label, fileBase: label.replace(/ /g, "_") };
 }
 
 export function makeLabel(P) {
@@ -84,40 +112,185 @@ export function makeLabel(P) {
 
 // ---------------------------------------------------------------- validation
 // Each message names the parameters that can fix it (paths as in params.js; "$inlets" = inlet list, "$thickness" = T).
-export function validate(P, D) {
+// the rule without the current numbers: names a limit independent of the value being varied
+export const ruleKey = (rule) => rule.replace(/\s*\([^)]*\d[^)]*\)/g, "").replace(/\s*=\s*-?[\d.]+\s*(mm|in)\b/g, "").replace(/\s+/g, " ").trim();
+
+// Every error has a short rule (the condition it breaks, with the current values of the other
+// parameters) and the parameters that can fix it. errorRanges() turns this into allowed ranges.
+export function validate(P, D, ctx = {}) {
   const E = [], W = [];
-  const err = (msg, ...paths) => E.push({ msg, paths }), warn = (msg, ...paths) => W.push({ msg, paths });
+  const err = (rule, msg, paths, extra = {}) => E.push({ rule, key: ruleKey(rule), msg, paths, ...extra }), warn = (msg, ...paths) => W.push({ msg, paths });
   const c = P.capillary, b = P.body, s = P.sensor, L = b.length, H = b.height;
-  const pos = (v, n, p) => { if (!(v > 0)) err(`${n} must be greater than 0.`, p); };
-  pos(L, "Body length", "body.length"); pos(H, "Body height", "body.height"); pos(c.d, "Capillary diameter", "capillary.d"); pos(c.p, "Period", "capillary.p");
-  if (c.a < 0) err("Amplitude cannot be negative.", "capillary.a");
-  if (s.depth < 0) err("Sensor cutout depth cannot be negative: the thickness is too small for d + 2·w.", "$thickness", "sensor.depth");
-  if (s.w <= 0) err("Wall thickness w must be greater than 0.", "sensor.w");
-  if (c.a > 0 && D.R <= c.d / 2) err(`Wave bend radius ${fmt(D.R, 3)} mm is smaller than the capillary radius: the capillary would intersect itself. Increase the period or reduce the amplitude.`, "capillary.a", "capillary.p", "capillary.d");
-  if (Math.abs(D.zm) + c.a + c.d / 2 >= H / 2) err("The capillary does not fit inside the body height.", "body.height", c.centered ? "capillary.centered" : "capillary.offset", "capillary.a");
+  const f3 = (v) => (P.units === "in" ? fmt(v / INCH, 4) : fmt(v, 3)); // a length as a number in the chosen unit
+  const U = (v) => (P.units === "in" ? `${fmt(v / INCH, 4)} in` : `${fmt(v, 3)} mm`);
+  const pos = (v, n, p) => { if (!(v > 0)) err(`${n} > 0`, `${n} is ${U(v)} – it must be greater than 0.`, [p]); };
+  pos(L, "Body length L", "body.length"); pos(H, "Body height H", "body.height"); pos(c.d, "Capillary diameter d", "capillary.d"); pos(c.p, "Period p", "capillary.p");
+  if (c.a < 0) err("amplitude a ≥ 0", `Amplitude a is ${U(c.a)} – it cannot be negative.`, ["capillary.a"]);
+  if (s.depth < 0) err(`thickness T ≥ d + 2·w = ${U(c.d + 2 * s.w)}`, `Thickness T = ${U(D.T)} is smaller than d + 2·w = ${U(c.d + 2 * s.w)}, so the sensor cutout depth would be ${U(s.depth)}.`, ["$thickness", "sensor.depth"]);
+  if (s.w <= 0) err("wall w > 0", `Wall thickness w is ${U(s.w)} – it must be greater than 0.`, ["sensor.w"]);
+  if (c.a > 0 && D.R <= c.d / 2) err(`wave arc radius R > capillary radius d/2 (R from p and a) = ${U(c.d / 2)}`, `The wave arc radius R = ${U(D.R)} is not larger than the capillary radius d/2 = ${U(c.d / 2)}, so the capillary would fold into itself at every bend.`, ["capillary.a", "capillary.p", "capillary.d"]);
+  if (c.a > 0 && c.a > D.R && D.R > c.d / 2) {
+    // arcs pass the vertical: neighbouring loops come within p - 2R (centre lines)
+    const gap = c.p - 2 * D.R;
+    if (gap < c.d) err(`neighbouring loops apart: p − 2R ≥ d (R = ${U(D.R)})`, `The capillary loops overlap: neighbouring bends are only ${U(Math.max(gap, 0))} apart (centre lines, p − 2R), less than the diameter d = ${U(c.d)}.`, ["capillary.a", "capillary.p", "capillary.d"]);
+    else if (gap - c.d < 0.3) warn(`The wall between neighbouring capillary loops is only ${U(gap - c.d)}.`, "capillary.a", "capillary.p", "capillary.d");
+  }
+  if (D.curlAtEnd) warn("The end faces cut the capillary where the wave curls back, so the outlet is not one round opening. Change the body length or the period.", "body.length", "capillary.p");
+  const capTop = Math.abs(D.zm) + c.a + c.d / 2;
+  if (capTop >= H / 2) err(`capillary inside the body height: |mean line| + a + d/2 < H/2 = ${U(H / 2)}`, `The capillary does not fit into the body height: it reaches ${U(capTop)} from the centre (|mean line| ${f3(Math.abs(D.zm))} + a ${f3(c.a)} + d/2 ${f3(c.d / 2)}), but half the height is only ${U(H / 2)}.`, ["body.height", c.centered ? "capillary.centered" : "capillary.offset", "capillary.a", "capillary.d"]);
   if (s.enabled) {
     const open = (v, dr) => v / 2 + s.depth * Math.tan((dr * Math.PI) / 180);
-    if (open(s.floorW, s.draftSide) >= L / 2) err("Sensor cutout is wider than the body.", "sensor.floorW", "sensor.draftSide", "body.length");
-    if (Math.abs(D.zs) + open(s.floorH, s.draftTB) >= H / 2) err("Sensor cutout does not fit inside the body height.", "sensor.floorH", "sensor.draftTB", s.centered ? "sensor.centered" : "sensor.offset", "body.height");
+    const ow = 2 * open(s.floorW, s.draftSide), oh = open(s.floorH, s.draftTB);
+    if (ow >= L) err(`cutout opening narrower than the body length L = ${U(L)}`, `The sensor cutout opening is ${U(ow)} wide (floor ${f3(s.floorW)} + 2 × depth ${f3(s.depth)} × tan ${fmt(s.draftSide, 3)}°), but the body is only ${U(L)} long.`, ["sensor.floorW", "sensor.draftSide", "body.length"]);
+    if (Math.abs(D.zs) + oh >= H / 2) err(`cutout opening inside the body height H = ${U(H)}`, `The sensor cutout opening reaches ${U(Math.abs(D.zs) + oh)} from the centre (offset ${f3(Math.abs(D.zs))} + half opening ${f3(oh)}), but half the body height is only ${U(H / 2)}.`, ["sensor.floorH", "sensor.draftTB", s.centered ? "sensor.centered" : "sensor.offset", "body.height"]);
   }
   const crests = inletCrests(P);
+  const listIndex = (k) => P.inlets.list.findIndex((it) => (P.inlets.mode === "pairs" ? Math.abs(it.crest) === Math.abs(k) : it.crest === k));
   for (const k of crests) {
     const xc = k * c.p;
-    if (Math.abs(xc) + P.inlets.bendR >= L / 2) err(`Gas inlet at crest ${k} lies outside the body (x = ${fmt(xc, 3)} mm).`, "$inlets", "body.length", "capillary.p");
+    if (Math.abs(xc) + P.inlets.bendR >= L / 2) err(`gas inlet inside the body: |crest × p| + bend radius < L/2 = ${U(L / 2)}`, `The gas inlet at crest ${k} lies at x = ${U(xc)}; with its bend radius ${U(P.inlets.bendR)} it reaches past the end face (L/2 = ${U(L / 2)}).`, ["$inlets", "body.length", "capillary.p", "inlets.bendR"], { inlet: listIndex(k), about: "crest" });
   }
   const zU = H / 2 - P.inlets.upperDepth, zL = D.zm + c.a + P.inlets.lowerHeight;
-  if (crests.length && !P.inlets.path && zL >= zU) err("Gas inlet lower bend is above the upper bend. Reduce the lower bend height or the upper bend depth.", "inlets.lowerHeight", "inlets.upperDepth");
-  if (crests.length && P.inlets.lowerHeight <= P.inlets.bendR) warn("Gas inlet lower bend is very close to the capillary.", "inlets.lowerHeight", "inlets.bendR");
+  if (crests.length && !P.inlets.path && zL >= zU) err(`lower bend below the upper bend (upper bend ${U(zU + H / 2)} above the bottom)`, `The lower bend of the gas inlets (${U(zL + H / 2)} above the bottom) is not below the upper bend (${U(zU + H / 2)} above the bottom).`, ["inlets.lowerHeight", "inlets.upperDepth", "body.height"]);
+  const rIn = Math.max(0, ...crests.map((k) => inletDiaFor(P, k) / 2));
+  if (crests.length && P.inlets.bendR <= rIn) {
+    const wide = P.inlets.list.map((it, i) => (it.dia / 2 >= P.inlets.bendR ? i : -1)).filter((i) => i >= 0);
+    err(`bend radius > inlet radius (bend radius ${U(P.inlets.bendR)}, largest inlet radius ${U(rIn)})`, `The gas-inlet bend radius (${U(P.inlets.bendR)}) is not larger than the largest inlet radius (${U(rIn)}), so the bends would fold into themselves.`, ["inlets.bendR", "$inlets"], { inlets: wide, about: "dia" });
+  } else if (crests.length && !P.inlets.path) {
+    // where the lower bend ends (tangent point on the drop) compared with the top of the capillary
+    for (const k of new Set(crests.filter((q) => q !== 0))) {
+      const pl = inletPolyline(P, D, k), [p1, p2, p3] = [pl[1], pl[2], pl[3]];
+      const v1 = [p1[0] - p2[0], p1[1] - p2[1]], v2 = [p3[0] - p2[0], p3[1] - p2[1]];
+      const cos = (v1[0] * v2[0] + v1[1] * v2[1]) / (Math.hypot(...v1) * Math.hypot(...v2));
+      const half = Math.acos(Math.max(-1, Math.min(1, cos))) / 2;
+      const zEnd = p2[1] - P.inlets.bendR / Math.tan(half), gap = zEnd - (p3[1] + c.d / 2);
+      if (gap < 0.2) { warn(`The lower bend of the gas inlet at crest ${k} ends ${gap < 0 ? "inside" : "only " + U(gap) + " above"} the capillary. This can give a faulty model: increase the lower bend height or reduce the bend radius.`, "inlets.lowerHeight", "inlets.bendR"); break; }
+    }
+  }
   if (P.inlets.upperDepth <= P.inlets.bendR * 0.5) warn("Gas inlet upper bend is very close to the top face.", "inlets.upperDepth", "inlets.bendR");
-  if (P.inlets.mainDia <= 0) err("Main inlet diameter must be greater than 0.", "inlets.mainDia");
-  for (const it of P.inlets.list) if (!(it.dia > 0)) err(`Gas inlet at crest ${it.crest} needs a diameter greater than 0.`, "$inlets");
+  if (!(P.inlets.mainDia > 0)) err("main inlet Ø > 0", `The main inlet diameter is ${U(P.inlets.mainDia)} – it must be greater than 0.`, ["inlets.mainDia"]);
+  P.inlets.list.forEach((it, i) => { if (!(it.dia > 0)) err("inlet Ø > 0", `The gas inlet at crest ${it.crest} has diameter ${U(it.dia)} – it must be greater than 0.`, ["$inlets"], { inlet: i, about: "dia" }); });
+  for (const it of P.inlets.list) if (it.dia > c.d) warn(`Gas inlet at crest ${it.crest} (Ø${U(it.dia)}) is wider than the capillary (d = ${U(c.d)}).`, "$inlets", "capillary.d");
   const dEnd = holeDia(P.endHoles);
-  if (Math.abs(D.zOut) + P.endHoles.dz + dEnd / 2 >= H / 2) err("End-face holes do not fit inside the body height.", "endHoles.dz", "endHoles.thread", "body.height");
-  if (P.endHoles.dy + dEnd / 2 >= D.T / 2) err("End-face holes do not fit inside the body thickness.", "endHoles.dy", "endHoles.thread", "$thickness");
-  if (P.endHoles.depth >= L / 2) err("End-face hole depth exceeds half the body length.", "endHoles.depth", "body.length");
-  if (c.d < 0.5) warn("Capillary diameter below 0.5 mm: below the minimum hole size Formlabs recommends for Form 4.", "capillary.d");
-  if (s.enabled && s.w < 0.3) warn("Wall thickness w is below 0.3 mm: risk of breakthrough during printing.", "sensor.w");
+  const ehTop = Math.abs(D.zOut) + P.endHoles.dz + dEnd / 2;
+  if (ehTop >= H / 2) err(`end-face holes inside the body height: |outlet| + offset + Ø/2 < H/2 = ${U(H / 2)}`, `The end-face holes reach ${U(ehTop)} from the centre (outlet ${f3(Math.abs(D.zOut))} + vertical offset ${f3(P.endHoles.dz)} + hole radius ${f3(dEnd / 2)}), but half the body height is only ${U(H / 2)}.`, ["endHoles.dz", "endHoles.thread", "body.height"]);
+  if (P.endHoles.dy + dEnd / 2 >= D.T / 2) err(`end-face holes inside the thickness: offset + Ø/2 < T/2 = ${U(D.T / 2)}`, `The end-face holes reach ${U(P.endHoles.dy + dEnd / 2)} sideways (offset ${f3(P.endHoles.dy)} + hole radius ${f3(dEnd / 2)}), but half the body thickness is only ${U(D.T / 2)}.`, ["endHoles.dy", "endHoles.thread", "$thickness"]);
+  if (P.endHoles.depth >= L / 2) err(`end-face hole depth < L/2 = ${U(L / 2)}`, `The end-face holes are ${U(P.endHoles.depth)} deep, but half the body length is only ${U(L / 2)} – holes from both ends would meet.`, ["endHoles.depth", "body.length"]);
+  if (P.connector.source === "upload" && P.connector.upload && ctx.conRec) validateConnectorEdits(ctx.conRec, P.connector.upload, err, warn);
+  if (c.d < 0.5) warn(`Capillary diameter below ${U(0.5)}: below the minimum hole size Formlabs recommends for Form 4.`, "capillary.d");
+  if (s.enabled && s.w < 0.3) warn(`Wall thickness w is below ${U(0.3)}: risk of breakthrough during printing.`, "sensor.w");
   return { errors: E, warnings: W };
+}
+
+// ---------------------------------------------------------------- uploaded connector (recognised, editable)
+// rec (from upload.js): profile edges in (r, z) with z = 0 at the body top, outer sections, bores, holes.
+export function initialConnectorEdits(rec) {
+  if (!rec || rec.mode !== "param") return null;
+  const h0 = rec.holes[0];
+  return {
+    outer: rec.outer.map((s) => ({ dia: +(2 * s.r).toFixed(6), h: +(s.z1 - s.z0).toFixed(6) })),
+    bore: rec.bore.map((s) => ({ dia: +(2 * s.r).toFixed(6) })),
+    holes: h0 ? { thread: h0.thread, dia: +(2 * h0.r).toFixed(6), depth: +h0.depth.toFixed(6), on: rec.holes.map(() => true) } : null,
+  };
+}
+const uDia = (H) => (H.thread === "custom" ? H.dia : THREADS[H.thread]);
+
+// edited profile edges and hole placements
+export function connectorGeometry(rec, up) {
+  const E = rec.edges.map((e) => ({ a: [...e.a], b: [...e.b], m: e.m ? [...e.m] : null }));
+  const n = E.length;
+  const vR = new Array(n).fill(0), mR = new Array(n).fill(0);
+  const radial = (list, vals) => list.forEach((s, k) => {
+    const v = vals?.[k]; if (!v || !s.editR) return;
+    const d = v.dia / 2 - s.r;
+    for (const i of s.verts) vR[i] += d;
+    for (const i of s.mids) mR[i] += d;
+  });
+  radial(rec.outer, up?.outer); radial(rec.bore, up?.bore);
+  const planes = [];
+  rec.outer.forEach((s, k) => { const v = up?.outer?.[k]; if (v && s.editH) planes.push([s.z1, v.h - (s.z1 - s.z0)]); });
+  const zMap = (z) => z + planes.reduce((acc, [z1, dz]) => acc + (z >= z1 - 1e-6 ? dz : 0), 0);
+  E.forEach((e, i) => {
+    e.a = [e.a[0] + vR[i], zMap(e.a[1])];
+    if (e.m) e.m = [e.m[0] + mR[i], zMap(e.m[1])];
+  });
+  E.forEach((e, i) => { e.b = [...E[(i + 1) % n].a]; });
+  const Hh = up?.holes;
+  const holes = rec.holes.map((h, i) => {
+    const r = Hh ? uDia(Hh) / 2 : h.r, depth = Hh ? Hh.depth : h.depth;
+    return { ...h, r, depth, tipH: h.tipH * (r / h.r), zTop: zMap(h.zTop), on: Hh ? Hh.on[i] !== false : true };
+  });
+  return { edges: E, holes, zMap };
+}
+
+function profilePolyline(edges) {
+  const pts = [];
+  for (const e of edges) {
+    pts.push(e.a);
+    if (e.m) {
+      // circle through a, m, b: sample
+      const [ax, ay] = e.a, [bx, by] = e.m, [cx, cy] = e.b;
+      const d = 2 * (ax * (by - cy) + bx * (cy - ay) + cx * (ay - by));
+      if (Math.abs(d) < 1e-12) { pts.push(e.m); continue; }
+      const ux = ((ax * ax + ay * ay) * (by - cy) + (bx * bx + by * by) * (cy - ay) + (cx * cx + cy * cy) * (ay - by)) / d;
+      const uy = ((ax * ax + ay * ay) * (cx - bx) + (bx * bx + by * by) * (ax - cx) + (cx * cx + cy * cy) * (bx - ax)) / d;
+      const ang = (p) => Math.atan2(p[1] - uy, p[0] - ux), rr = Math.hypot(ax - ux, ay - uy);
+      let a0 = ang(e.a), am = ang(e.m), a1 = ang(e.b);
+      const norm = (t) => { while (t < a0) t += 2 * Math.PI; while (t >= a0 + 2 * Math.PI) t -= 2 * Math.PI; return t; };
+      am = norm(am); a1 = norm(a1);
+      if (am > a1) a1 -= 2 * Math.PI; // go the other way round
+      for (let k = 1; k < 8; k++) { const t = a0 + ((a1 - a0) * k) / 8; pts.push([ux + rr * Math.cos(t), uy + rr * Math.sin(t)]); }
+    }
+  }
+  return pts;
+}
+function segsCross(p, q, r, s) {
+  const o = (a, b, c) => (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+  const d1 = o(r, s, p), d2 = o(r, s, q), d3 = o(p, q, r), d4 = o(p, q, s);
+  return ((d1 > 1e-9 && d2 < -1e-9) || (d1 < -1e-9 && d2 > 1e-9)) && ((d3 > 1e-9 && d4 < -1e-9) || (d3 < -1e-9 && d4 > 1e-9));
+}
+// material intervals [r0, r1] of the profile at height z
+function materialAt(poly, z) {
+  const xs = [];
+  for (let i = 0; i < poly.length; i++) {
+    const a = poly[i], b = poly[(i + 1) % poly.length];
+    if ((a[1] <= z && b[1] > z) || (b[1] <= z && a[1] > z)) xs.push(a[0] + ((z - a[1]) * (b[0] - a[0])) / (b[1] - a[1]));
+  }
+  xs.sort((p, q) => p - q);
+  const out = []; for (let i = 0; i + 1 < xs.length; i += 2) out.push([xs[i], xs[i + 1]]);
+  return out;
+}
+function validateConnectorEdits(rec, up, err, warn) {
+  const all = [...(up.outer || []).flatMap((_, k) => [`connector.upload.outer.${k}.dia`, `connector.upload.outer.${k}.h`]), ...(up.bore || []).map((_, k) => `connector.upload.bore.${k}.dia`)];
+  (up.outer || []).forEach((v, k) => {
+    if (!(v.dia > 0)) err("connector diameter > 0", `Connector section ${k + 1}: the diameter is ${fmt(v.dia, 3)} mm – it must be greater than 0.`, [`connector.upload.outer.${k}.dia`]);
+    if (!(v.h > 0)) err("connector height > 0", `Connector section ${k + 1}: the straight height is ${fmt(v.h, 3)} mm – it must be greater than 0.`, [`connector.upload.outer.${k}.h`]);
+  });
+  (up.bore || []).forEach((v, k) => { if (!(v.dia > 0)) err("bore diameter > 0", `Connector bore ${k + 1}: the diameter is ${fmt(v.dia, 3)} mm – it must be greater than 0.`, [`connector.upload.bore.${k}.dia`]); });
+  const G = connectorGeometry(rec, up), poly = profilePolyline(G.edges);
+  if (poly.some((p) => p[0] < -1e-6)) return err("connector profile stays on its side of the axis", "The connector profile crosses its own axis: a diameter is too small for the chamfers or cones next to it.", all);
+  let bad = false;
+  for (let i = 0; i < poly.length && !bad; i++) for (let j = i + 2; j < poly.length && !bad; j++) {
+    if (i === 0 && j === poly.length - 1) continue;
+    if (segsCross(poly[i], poly[(i + 1) % poly.length], poly[j], poly[(j + 1) % poly.length])) bad = true;
+  }
+  if (bad) return err("connector profile without overlaps (outer walls outside the bores, sections apart)", "The connector profile overlaps itself: an outer diameter is now smaller than a bore, or a section runs into its neighbour.", all);
+  if (up.holes) {
+    if (!(up.holes.depth > 0)) err("hole depth > 0", `Connector screw hole depth is ${fmt(up.holes.depth, 3)} mm – it must be greater than 0.`, ["connector.upload.holes.depth"]);
+    const below = [], through = [];
+    for (const h of G.holes) {
+      if (!h.on) continue;
+      const rho = Math.hypot(h.x, h.y), zb = h.zTop - h.depth;
+      if (zb < 0) { below.push(h.label); continue; }
+      for (let k = 0; k <= 8; k++) {
+        const z = zb + ((h.zTop - 0.02 - zb) * k) / 8;
+        const ok = materialAt(poly, z).some(([r0, r1]) => rho - h.r >= r0 - 1e-6 && rho + h.r <= r1 + 1e-6);
+        if (!ok) { through.push(h.label); break; }
+      }
+    }
+    if (below.length) warn(`Connector screw hole${below.length > 1 ? "s" : ""} ${below.join(", ")} reach${below.length > 1 ? "" : "es"} below the connector into the body.`, "connector.upload.holes.depth");
+    if (through.length) warn(`Connector screw hole${through.length > 1 ? "s" : ""} ${through.join(", ")} break${through.length > 1 ? "" : "s"} through a connector wall.`, "connector.upload.holes.thread", ...all);
+  }
 }
 
 export function inletCrests(P) {
@@ -169,37 +342,24 @@ export function makeBuilder(R) {
   const sweepCircle = (drawing, r) =>
     drawing.sketchOnPlane("XZ").sweepSketch((plane, origin) => drawCircle(r).sketchOnPlane(plane, origin));
 
+  // wave centre line: one circular arc per crest and per trough, from inflection to inflection.
+  // No seam at a crest (where the gas inlets meet the capillary), and correct for any a/R.
   function wavePath(P, D) {
-    const c = P.capillary, half = P.body.length / 2 + 2;
+    const c = P.capillary, half = P.body.length / 2 + 2 + c.d;
     if (c.a <= 0) return null;
     const n = Math.ceil(half / c.p);
-    const x0 = -n * c.p, R0 = D.R;
     const zc = D.zm + c.a, zt = D.zm - c.a;
-    let pen = draw([x0, zc]);
-    const arcPt = (cx, cz, ang) => [cx + R0 * Math.cos(ang), cz + R0 * Math.sin(ang)];
-    for (let i = 0; i < 2 * n; i++) {
-      const x = x0 + i * c.p;
-      // crest -> inflection (circle below crest)
-      const c1 = [x, zc - R0];
-      const aI = Math.atan2(D.zm - c1[1], c.p / 4);
-      pen = pen.threePointsArcTo([x + c.p / 4, D.zm], arcPt(c1[0], c1[1], (Math.PI / 2 + aI) / 2));
-      // inflection -> trough (circle above trough)
-      const c2 = [x + c.p / 2, zt + R0];
-      const aI2 = Math.atan2(D.zm - c2[1], -c.p / 4);
-      pen = pen.threePointsArcTo([x + c.p / 2, zt], arcPt(c2[0], c2[1], (-Math.PI / 2 + aI2) / 2));
-      // trough -> inflection
-      const aI3 = Math.atan2(D.zm - c2[1], c.p / 4);
-      pen = pen.threePointsArcTo([x + (3 * c.p) / 4, D.zm], arcPt(c2[0], c2[1], (-Math.PI / 2 + aI3) / 2));
-      // inflection -> crest
-      const c3 = [x + c.p, zc - R0];
-      const aI4 = Math.atan2(D.zm - c3[1], -c.p / 4);
-      pen = pen.threePointsArcTo([x + c.p, zc], arcPt(c3[0], c3[1], (Math.PI / 2 + aI4) / 2));
+    let pen = draw([-n * c.p - c.p / 4, D.zm]);
+    for (let k = -n; k <= n; k++) {
+      const x = k * c.p;
+      pen = pen.threePointsArcTo([x + c.p / 4, D.zm], [x, zc]); // over the crest
+      if (k < n) pen = pen.threePointsArcTo([x + (3 * c.p) / 4, D.zm], [x + c.p / 2, zt]); // through the trough
     }
     return pen.done();
   }
 
   function capillarySolid(P, D) {
-    const c = P.capillary, half = P.body.length / 2 + 2;
+    const c = P.capillary, half = P.body.length / 2 + 2 + c.d;
     if (c.a <= 0) return cyl(c.d / 2, 2 * half, [-half, 0, D.zm], [1, 0, 0]);
     return sweepCircle(wavePath(P, D), c.d / 2);
   }
@@ -300,29 +460,97 @@ export function makeBuilder(R) {
     return { solid, voids };
   }
 
+  // revolved solid from a closed (r, z) profile of lines and three-point arcs
+  function profileSolid(edges) {
+    let pen = draw(edges[0].a);
+    edges.forEach((e, i) => {
+      const end = i === edges.length - 1 ? edges[0].a : e.b;
+      pen = e.m ? pen.threePointsArcTo(end, e.m) : pen.lineTo(end);
+    });
+    return pen.close().sketchOnPlane("XZ").revolve([0, 0, 1]);
+  }
+  // blind hole from a top level zTop downwards: optional drill tip, entry chamfer and vent pocket
+  function holeVoid(h, rOut) {
+    const { r, depth, chamfer = 0, tipH = 0 } = h;
+    let pen = tipH > 1e-6 ? draw([0, -tipH]).lineTo([r, 0]) : draw([0, 0]).lineTo([r, 0]);
+    pen = chamfer > 1e-6 ? pen.lineTo([r, depth - chamfer]).lineTo([r + chamfer, depth]).lineTo([r + chamfer, depth + 1]) : pen.lineTo([r, depth + 1]);
+    const zb = h.zTop - depth;
+    const out = [pen.lineTo([0, depth + 1]).close().sketchOnPlane("XZ").revolve([0, 0, 1]).translate([h.x, h.y, zb])];
+    const v = h.vent;
+    if (v) {
+      const len = rOut + 1 + Math.hypot(h.x, h.y);
+      const ang = (Math.atan2(v.d[1], v.d[0]) * 180) / Math.PI;
+      out.push(makeBox([0, -v.w / 2, 0], [len, v.w / 2, v.h]).rotate(ang, [0, 0, 0], [0, 0, 1]).translate([h.x, h.y, zb]));
+    }
+    return out;
+  }
+  // recognised uploaded connector with the edits in P.connector.upload; extra = voids taken from the file (port funnel)
+  function uploadedConnector(P, rec, extraVoids = []) {
+    const top = P.body.height / 2, G = connectorGeometry(rec, P.connector.upload);
+    const solid = profileSolid(G.edges).translate([0, 0, top]);
+    const rOut = Math.max(...G.edges.map((e) => e.a[0]));
+    const voids = [...extraVoids];
+    for (const h of G.holes) if (h.on) voids.push(...holeVoid({ ...h, zTop: h.zTop + top }, rOut));
+    const zMax = Math.max(...G.edges.map((e) => e.a[1]));
+    return { solid, voids, info: { height: zMax, width: 2 * rOut, depth: 2 * rOut } };
+  }
+
+  const tidy = (shape) => { try { return shape.simplify(); } catch (e) { return shape; } };
+  // a kernel failure is reported with the parameters that shape the failing feature
+  const guard = (what, paths, fn) => {
+    try { return fn(); } catch (e) { if (e instanceof BuildError) throw e; throw new BuildError(what, paths); }
+  };
+  const CON_PATHS = (P) => (P.connector.source === "upload" ? ["$connector"] : ["connector.dia", "connector.height", "connector.portWiden"]);
+  const CAP_PATHS = ["capillary.a", "capillary.p", "capillary.d"];
+  const INLET_PATHS = ["$inlets", "inlets.bendR", "inlets.lowerHeight", "inlets.upperDepth", "inlets.mainDia"];
+  const CUT_PATHS = ["sensor.floorW", "sensor.floorH", "sensor.draftSide", "sensor.draftTB", "sensor.depth"];
+  const SH_PATHS = ["sensor.holes.thread", "sensor.holes.angle", "sensor.holes.axisX", "sensor.holes.depth"];
+  const EH_PATHS = ["endHoles.thread", "endHoles.depth", "endHoles.dz", "endHoles.dy", "endHoles.vent"];
+  const ENG_PATHS = ["engraving.size", "engraving.depth", "engraving.baseline"];
+
   // features: named solids, used for explanation animations and the viewer
   function features(P, opts = {}) {
     const D = derive(P), L = P.body.length, Hh = P.body.height;
-    const f = {};
-    f.body = box(-L / 2, -D.T / 2, -Hh / 2, L / 2, D.T / 2, Hh / 2);
+    const f = {}, meta = new Map();
+    f.body = guard("making the body block", ["body.length", "body.height", "$thickness"], () => box(-L / 2, -D.T / 2, -Hh / 2, L / 2, D.T / 2, Hh / 2));
+    const conPaths = P.connector.source === "upload" ? ["$connector"] : ["connector.dia", "connector.height", "connector.portWiden", "connector.holes.thread", "connector.holes.pitch", "connector.holes.depth"];
     if (opts.connector) { f.connector = opts.connector.solid; f.connectorVoids = opts.connector.voids || []; }
-    else { const c = defaultConnector(P); f.connector = c.solid; f.connectorVoids = c.voids; }
-    f.capillary = capillarySolid(P, D);
-    f.inlets = inletSolids(P, D, { uploadedConnector: !!opts.connector });
-    f.cutout = P.sensor.enabled ? sensorCutout(P, D) : null;
-    f.sensorHoles = sensorHoles(P, D);
-    f.endHoles = endHoles(P, D);
-    f.engraving = engraving(P, D, opts.fontReady, opts.labelOverride);
-    return { D, f };
+    else { const c = guard("making the connector", conPaths, () => defaultConnector(P)); f.connector = c.solid; f.connectorVoids = c.voids; }
+    f.capillary = guard("making the capillary", CAP_PATHS, () => capillarySolid(P, D));
+    f.inlets = guard("making the gas inlets", INLET_PATHS, () => inletSolids(P, D, { uploadedConnector: !!opts.connector }));
+    f.cutout = P.sensor.enabled ? guard("making the sensor cutout", CUT_PATHS, () => sensorCutout(P, D)) : null;
+    f.sensorHoles = guard("making the sensor screw holes", SH_PATHS, () => sensorHoles(P, D));
+    f.endHoles = guard("making the end-face screw holes", EH_PATHS, () => endHoles(P, D));
+    f.engraving = guard("making the engraving", ENG_PATHS, () => engraving(P, D, opts.fontReady, opts.labelOverride));
+    // what each solid is, for error messages during the boolean steps
+    meta.set(f.capillary, ["the capillary", CAP_PATHS]);
+    f.inlets.forEach((v, i) => meta.set(v, [i ? "a gas inlet" : "the main inlet", i ? INLET_PATHS : ["inlets.mainDia", "inlets.upperDepth"]]));
+    if (f.cutout) meta.set(f.cutout, ["the sensor cutout", CUT_PATHS]);
+    f.sensorHoles.forEach((v) => meta.set(v, ["a sensor screw hole", SH_PATHS]));
+    f.endHoles.forEach((v) => meta.set(v, ["an end-face screw hole or its vent pocket", EH_PATHS]));
+    f.connectorVoids.forEach((v) => meta.set(v, ["the connector port or a connector screw hole", P.connector.source === "upload" ? ["$connector", "inlets.mainDia"] : ["connector.portWiden", "inlets.mainDia", "connector.holes.thread", "connector.holes.depth", "connector.holes.pitch"]]));
+    f.engraving.forEach((v) => meta.set(v, ["the engraving", ENG_PATHS]));
+    return { D, f, meta };
   }
 
   function build(P, opts = {}) {
-    const { D, f } = features(P, opts);
-    let s = f.body.fuse(f.connector);
+    const { D, f, meta } = features(P, opts);
+    let s = guard("joining the connector to the body", CON_PATHS(P), () => f.body.fuse(f.connector));
     if (opts.clip) s = s.intersect(R.makeBox(opts.clip[0], opts.clip[1])); // sections: clip before cutting voids (robust)
     const cuts = [f.capillary, ...f.inlets, f.cutout, ...f.sensorHoles, ...f.endHoles, ...f.connectorVoids, ...(opts.deferEngraving ? [] : f.engraving)].filter(Boolean);
-    for (const v of cuts) s = s.cut(v);
-    return { shape: s, D, f };
+    // cut without merging faces after every step, merge once at the end: faster, and it avoids
+    // invalid faces that the per-step merge can create where a gas inlet meets the capillary
+    for (const v of cuts) {
+      const [what, paths] = meta.get(v) || ["a feature", []];
+      s = guard(`cutting ${what} into the body`, paths, () => s.cut(v, { simplify: false }));
+    }
+    s = tidy(s);
+    const cutEngraving = (shape) => {
+      if (!f.engraving.length) return shape;
+      for (const e of f.engraving) shape = guard("cutting the engraving into the body", ENG_PATHS, () => shape.cut(e, { simplify: false }));
+      return tidy(shape);
+    };
+    return { shape: s, D, f, meta, cutEngraving };
   }
 
   // wall-thickness / interference checks between internal features (mm)
@@ -351,5 +579,108 @@ export function makeBuilder(R) {
     return out;
   }
 
-  return { build, features, checks, defaultConnector, capillarySolid, inletSolids, sensorCutout, wavePath };
+  return { build, features, checks, defaultConnector, uploadedConnector, profileSolid, holeVoid, capillarySolid, inletSolids, sensorCutout, wavePath };
+}
+
+// ---------------------------------------------------------------- allowed ranges for an error
+// For every parameter named by an error: the range it can take, the other parameters held as they
+// are, so that no error involving this parameter remains. Each limit names the rule that sets it.
+const SIGNED = new Set(["capillary.offset", "sensor.offset"]);
+const ANGLES = { "sensor.draftSide": [0, 89.9], "sensor.draftTB": [0, 89.9], "sensor.holes.angle": [0.05, 179.95] };
+const ZERO_OK = new Set(["capillary.a", "sensor.draftSide", "sensor.draftTB"]);
+const getAt = (Q, path) => path.split(".").reduce((o, k) => o?.[k], Q);
+function setAt(Q, path, v) {
+  if (path === "$thickness") { Q.sensor.depth = (v - Q.capillary.d - 2 * Q.sensor.w) / 2; return; }
+  const ks = path.split("."), last = ks.pop();
+  ks.reduce((o, k) => o[k], Q)[last] = v;
+}
+function blockersFor(Q, ctx, path, inlet, about) {
+  try {
+    return validate(Q, derive(Q), ctx).errors.filter((e) => e.paths.includes(path) && (inlet === undefined || ((e.inlet === inlet || e.inlets?.includes(inlet)) && e.about === about)));
+  } catch (e) { return [{ rule: "a valid value" }]; }
+}
+function scan(test, v0, dom, seen = new Set()) {
+  // dom: { min, max, signed, linear }
+  const pts = new Set([v0]);
+  if (dom.linear) { for (let k = 0; k <= 360; k++) pts.add(dom.min + ((dom.max - dom.min) * k) / 360); }
+  else {
+    const top = Math.max(2000, 50 * Math.abs(v0));
+    for (let k = 0; k <= 240; k++) { const v = 1e-3 * Math.pow(top / 1e-3, k / 240); pts.add(v); if (dom.signed) pts.add(-v); }
+    if (dom.signed || dom.zero) pts.add(0);
+  }
+  const xs = [...pts].filter((v) => Number.isFinite(v) && v >= dom.min && v <= dom.max).sort((a, b) => a - b);
+  const ok = xs.map((v) => { const b = test(v); for (const e of b) seen.add(e.key || e.rule); return b.length === 0; });
+  const ivs = [];
+  for (let i = 0; i < xs.length; i++) if (ok[i]) { if (!ivs.length || !ok[i - 1]) ivs.push([i, i]); else ivs[ivs.length - 1][1] = i; }
+  if (!ivs.length) return null;
+  const dist = ([a, b]) => (v0 < xs[a] ? xs[a] - v0 : v0 > xs[b] ? v0 - xs[b] : 0);
+  const [ia, ib] = ivs.reduce((best, iv) => (dist(iv) < dist(best) ? iv : best));
+  const edge = (bad, good) => { let x0 = bad, x1 = good; for (let k = 0; k < 50; k++) { const m = (x0 + x1) / 2; if (test(m).length) x0 = m; else x1 = m; } return [x1, x0]; };
+  const r = { lo: xs[ia], hi: xs[ib], loRule: null, hiRule: null, loOpen: false, others: ivs.length > 1 };
+  if (ia > 0) { const [g, b] = edge(xs[ia - 1], xs[ia]); r.lo = g; r.loRule = test(b)[0]?.key; }
+  else { r.lo = dom.min; r.loOpen = !dom.zero && !dom.linear && !dom.signed; if (dom.signed) r.lo = -Infinity; }
+  if (ib < xs.length - 1) { const [g, b] = edge(xs[ib + 1], xs[ib]); r.hi = g; r.hiRule = test(b)[0]?.key; }
+  else r.hi = dom.linear ? dom.max : Infinity;
+  return r;
+}
+
+export function errorRanges(P, ctx, error) {
+  const out = [];
+  for (const path of error.paths || []) {
+    if (path === "$connector" || path === "sensor.depth") continue;
+    const Q = JSON.parse(JSON.stringify(P));
+    if (path === "$inlets") {
+      const idxs = error.inlets || (error.inlet !== undefined ? [error.inlet] : []);
+      for (const i of idxs) {
+        if (i < 0 || !Q.inlets.list[i]) continue;
+        const it0 = { ...Q.inlets.list[i] }, res = { path, kind: "inlet", inlet: i, crest0: it0.crest, dia0: it0.dia };
+        if (error.about === "crest") {
+          const okK = [];
+          for (let k = -60; k <= 60; k++) {
+            if (Q.inlets.mode === "pairs" && k < 0) continue;
+            Q.inlets.list[i] = { ...it0, crest: k };
+            if (!blockersFor(Q, ctx, path, i, "crest").length) okK.push(k);
+          }
+          res.crest = okK.length ? { lo: Math.min(...okK), hi: Math.max(...okK) } : null;
+          if (res.crest) { Q.inlets.list[i] = { ...it0, crest: res.crest.hi + 1 }; res.crest.rule = blockersFor(Q, ctx, path, i, "crest")[0]?.key; }
+        } else {
+          res.dia = scan((v) => { Q.inlets.list[i] = { ...it0, dia: v }; return blockersFor(Q, ctx, path, i, "dia"); }, it0.dia, { min: 0, max: Infinity });
+        }
+        Q.inlets.list[i] = { ...it0 };
+        out.push(res);
+      }
+      continue;
+    }
+    const v0 = path === "$thickness" ? derive(Q).T : getAt(Q, path);
+    if (path.endsWith(".thread")) {
+      const allowed = [];
+      for (const k of Object.keys(THREADS)) { setAt(Q, path, k); setAt(Q, path.replace(/thread$/, "dia"), THREADS[k]); if (!blockersFor(Q, ctx, path).length) allowed.push(k); }
+      out.push({ path, kind: "thread", allowed, cur: v0 });
+      continue;
+    }
+    if (typeof v0 === "boolean") {
+      setAt(Q, path, !v0);
+      const rest = blockersFor(Q, ctx, path);
+      out.push({ path, kind: "bool", cur: v0, fixes: !rest.length, rule: rest[0]?.key });
+      continue;
+    }
+    if (typeof v0 !== "number") continue;
+    const ang = ANGLES[path];
+    const dom = ang ? { min: ang[0], max: ang[1], linear: true } : SIGNED.has(path) ? { min: -Infinity, max: Infinity, signed: true } : { min: 0, max: Infinity, zero: ZERO_OK.has(path) };
+    const seen = new Set();
+    const r = scan((v) => { setAt(Q, path, v); return blockersFor(Q, ctx, path); }, v0, dom, seen);
+    setAt(Q, path, v0);
+    if (!r) {
+      // no single value satisfies all rules: show what each rule needs on its own
+      const parts = [];
+      for (const key of seen) {
+        const q = scan((v) => { setAt(Q, path, v); return blockersFor(Q, ctx, path).filter((e) => (e.key || e.rule) === key); }, v0, dom);
+        if (q) parts.push({ rule: key, ...q });
+      }
+      setAt(Q, path, v0);
+      out.push({ path, kind: "none", cur: v0, rules: [...seen], parts });
+    }
+    else out.push({ path, kind: ang ? "angle" : "len", cur: v0, ...r });
+  }
+  return out;
 }

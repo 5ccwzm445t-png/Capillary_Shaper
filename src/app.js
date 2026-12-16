@@ -1,7 +1,8 @@
 // Capillary Shaper – page logic
 import * as THREE from "three";
-import { defaults, derive, validate, THREADS, holeDia, inletPolyline, inletCrests, INCH } from "./model.js";
+import { defaults, derive, validate, THREADS, holeDia, inletPolyline, inletCrests, INCH, initialConnectorEdits, errorRanges } from "./model.js";
 import { GROUPS, PARAMS, INLET_EX, UPLOAD_EX } from "./params.js";
+const GROUP_TITLE = Object.fromEntries(GROUPS.map((g) => [g.id, g.title]));
 import { makeViewer, COLORS } from "./viewer.js";
 
 const $ = (s, r = document) => r.querySelector(s);
@@ -23,6 +24,9 @@ const URM = defaults();
 let P = defaults();
 let lastBuild = null;
 let connectorName = null, inletName = null;
+let conRec = null, upBase = null; // recognised uploaded connector and the values read from its file
+let buildIssue = null; // a CAD kernel failure of the last build, with the parameters to change
+const vctx = () => ({ conRec });
 
 // ------------------------------------------------------------------ worker
 const worker = new Worker(new URL("worker.js", document.baseURI), { type: "module" });
@@ -33,7 +37,8 @@ worker.onmessage = (e) => {
   if (m.type === "buildStage") return onBuildStage(m);
   const p = pending.get(m.id); if (!p) return;
   pending.delete(m.id);
-  m.ok ? p.res(m) : p.rej(new Error(m.error || "Worker error"));
+  if (m.ok) p.res(m);
+  else { const err = new Error(m.error || "Worker error"); err.paths = m.paths; err.what = m.what; p.rej(err); }
 };
 worker.onerror = (e) => setStatus("error", "The CAD engine failed to start: " + (e.message || "unknown error"));
 const callId = (type, data = {}, transfer = []) => { const id = ++seq; const promise = new Promise((res, rej) => { pending.set(id, { res, rej }); worker.postMessage({ type, id, ...data }, transfer); }); return { id, promise }; };
@@ -114,11 +119,12 @@ async function explain(def, row) {
   if (window.matchMedia("(max-width: 979px)").matches) $("#stage").scrollIntoView({ behavior: "smooth", block: "start" });
   const ex = def.ex;
   const before = defaults(), after = defaults();
+  if (ex.prep) { ex.prep(before); ex.prep(after); }
   ex.mod(after);
   // example values
   if (def.path && !def.path.startsWith("$") && def.kind !== "holes") {
     const a = getPath(before, def.path), b = getPath(after, def.path);
-    if (a !== b) $("#exVals").textContent = `Base Model ${fmtVal(def, a)}  →  example ${fmtVal(def, b)}`;
+    if (a !== b) $("#exVals").textContent = `${ex.prep ? "From the file" : "Base Model"} ${fmtVal(def, a)}  →  example ${fmtVal(def, b)}`;
   } else if (def.path === "$thickness") $("#exVals").textContent = `Base Model ${fmtLen(derive(before).T)} ${unit()}  →  example ${fmtLen(derive(after).T)} ${unit()}`;
   let data = exCache.get(def.title + def.path);
   try {
@@ -151,13 +157,14 @@ async function explain(def, row) {
     return !reduce;
   });
   stage.view(ex.view || "iso", ex.outer ? undefined : ["urm"]);
-  $("#exNote").textContent = ex.highlight ? "Shown on the Base Model. Red: what disappears when you switch this." : "Shown on the Base Model. Blue: Base Model value. Red: an example change.";
+  const on = ex.prep ? "Shown on the Base Model with your uploaded connector." : "Shown on the Base Model.";
+  $("#exNote").textContent = ex.highlight ? `${on} Red: what disappears when you switch this.` : `${on} Blue: ${ex.prep ? "value from the file" : "Base Model value"}. Red: an example change.`;
 }
 function fmtVal(def, v) {
   if (def.kind === "len") return `${fmtLen(v)} ${unit()}`;
   if (def.kind === "angle") return `${trim(v, 3)}°`;
   if (def.kind === "bool") return v ? "on" : "off";
-  if (def.kind === "thread") return `${v} (Ø${trim(toDisp(THREADS[v]), isIn() ? 4 : 2)} ${unit()})`;
+  if (def.kind === "thread") return v === "custom" ? "as uploaded" : `${v} (Ø${trim(toDisp(THREADS[v]), isIn() ? 4 : 2)} ${unit()})`;
   return String(v);
 }
 
@@ -171,7 +178,8 @@ function renderForm() {
     const list = el("div", { class: "plist" });
     card.append(list);
     if (G.id === "connector") card.insertBefore(uploadBox("connector"), list);
-    for (const def of PARAMS.filter((d) => d.group === G.id)) list.append(paramRow(def));
+    for (const def of [...PARAMS, ...uploadDefs()].filter((d) => d.group === G.id)) list.append(paramRow(def));
+    if (G.id === "connector" && conRec?.mode === "param" && !conRec.holes.length && P.connector.source === "upload") list.append(el("p", { class: "unote", text: "This connector has no screw holes, so there are no hole settings." }));
     if (G.id === "inlets") { card.append(inletEditor()); card.append(uploadBox("inlets")); }
     host.append(card);
   }
@@ -200,6 +208,7 @@ function paramRow(def) {
     input = el("select", { "aria-label": def.title });
     const gm = el("optgroup", { label: "Metric (ISO 261, tap drill ISO 2306)" }), gu = el("optgroup", { label: "Unified (UNC/UNF, tap drill)" });
     for (const k of Object.keys(THREADS)) (k.startsWith("M") ? gm : gu).append(el("option", { value: k, text: k }));
+    if (def.custom) input.append(el("option", { value: "custom", text: "As uploaded" }));
     input.append(gm, gu);
     input.addEventListener("change", () => commit(def, input.value));
     row.append(el("div", { class: "pin" }, input, el("span", { class: "unit tap" }), reset));
@@ -217,7 +226,44 @@ function paramRow(def) {
   rows.push({ def, row, input, reset });
   return row;
 }
-const urValue = (def) => (def.path === "$thickness" ? derive(URM).T : clone(getPath(URM, def.path)));
+// settings of a recognised uploaded connector (rows created after the upload)
+function uploadDefs() {
+  if (!conRec || conRec.mode !== "param" || !upBase) return [];
+  const show = (P) => P.connector.source === "upload";
+  const prep = (Q) => { Q.connector.source = "upload"; Q.connector.upload = clone(upBase); };
+  const out = [], n = conRec.outer.length, nb = conRec.bore.length;
+  conRec.outer.forEach((s, k) => {
+    const where = n > 1 ? ` – section ${k + 1}${k === 0 ? " (bottom)" : k === n - 1 ? " (top)" : ""}` : "";
+    if (s.editR) out.push({ path: `connector.upload.outer.${k}.dia`, group: "connector", title: `Outer diameter${where}`, kind: "len", showIf: show,
+      desc: `Diameter of this straight outer wall of the uploaded connector (file: Ø${fmtLen(2 * s.r)} ${unit()}). Small chamfers and roundings at its ends move with it.`,
+      ex: { prep, names: ["connector"], mod: (Q) => { Q.connector.upload.outer[k].dia = +(upBase.outer[k].dia * 1.25).toFixed(3); }, view: "front", outer: true } });
+    if (s.editH) out.push({ path: `connector.upload.outer.${k}.h`, group: "connector", title: `Straight height${where}`, kind: "len", showIf: show,
+      desc: `Height of this straight outer wall (file: ${fmtLen(s.z1 - s.z0)} ${unit()}). Everything above it moves up or down with the change.`,
+      ex: { prep, names: ["connector"], mod: (Q) => { Q.connector.upload.outer[k].h = +(upBase.outer[k].h + 3).toFixed(3); }, view: "front", outer: true } });
+  });
+  conRec.bore.forEach((s, k) => {
+    if (!s.editR) return;
+    out.push({ path: `connector.upload.bore.${k}.dia`, group: "connector", title: nb > 1 ? `Bore diameter – bore ${k + 1}${k === 0 ? " (top)" : ""}` : "Bore diameter", kind: "len", showIf: show,
+      desc: `Diameter of this straight bore inside the uploaded connector (file: Ø${fmtLen(2 * s.r)} ${unit()}).`,
+      ex: { prep, names: ["connector", "connectorVoids"], mod: (Q) => { Q.connector.upload.bore[k].dia = +(upBase.bore[k].dia * 0.8).toFixed(3); }, view: "front", clip: "y" } });
+  });
+  if (conRec.holes.length) {
+    const hp = { prep, names: ["connector", "connectorVoids"], view: "iso", outer: true };
+    out.push({ path: "connector.upload.holes.thread", group: "connector", title: "Screw thread", kind: "thread", custom: true, showIf: show,
+      desc: "Thread of the screw holes found in the uploaded connector (tap drill diameter). \"As uploaded\" keeps the diameter from the file.",
+      ex: { ...hp, mod: (Q) => { Q.connector.upload.holes.thread = "M4"; Q.connector.upload.holes.dia = THREADS.M4; } } });
+    out.push({ path: "connector.upload.holes.on", group: "connector", title: "Screw holes", kind: "holes", labels: conRec.holes.map((h) => h.label), showIf: show,
+      desc: "Holes found in the uploaded connector, at the positions from the file. A switched-off hole is filled with material.",
+      ex: { ...hp, mod: (Q) => { Q.connector.upload.holes.on[0] = false; }, highlight: true } });
+    out.push({ path: "connector.upload.holes.depth", group: "connector", title: "Screw hole depth", kind: "len", showIf: show,
+      desc: "Depth of the screw holes from the connector top. Each hole keeps a vent pocket at its bottom.",
+      ex: { ...hp, mod: (Q) => { Q.connector.upload.holes.depth = +(upBase.holes.depth * 0.6).toFixed(3); }, view: "front", clip: "y", outer: false } });
+  }
+  return out;
+}
+const urValue = (def) => (def.path === "$thickness" ? derive(URM).T
+  : def.path.startsWith("connector.upload.") ? clone(getPath({ connector: { upload: upBase } }, def.path))
+  : clone(getPath(URM, def.path)));
 const curValue = (def) => (def.path === "$thickness" ? derive(P).T : getPath(P, def.path));
 function setValue(def, v) { commit(def, v); refreshForm(); }
 function commit(def, v, refresh = true) {
@@ -226,7 +272,8 @@ function commit(def, v, refresh = true) {
     const c = P.capillary, s = P.sensor;
     s.depth = (v - c.d - 2 * s.w) / 2;
   } else setPath(P, def.path, v);
-  if (def.path === "sensor.holes.thread" || def.path === "endHoles.thread" || def.path === "connector.holes.thread") setPath(P, def.path.replace("thread", "dia"), THREADS[v]);
+  if (def.kind === "thread" && v !== "custom") setPath(P, def.path.replace(/thread$/, "dia"), THREADS[v]);
+  if (def.kind === "thread" && v === "custom" && def.path.startsWith("connector.upload")) setPath(P, def.path.replace(/thread$/, "dia"), upBase.holes.dia);
   if (refresh) refreshForm(); else refreshMarks();
   changed();
 }
@@ -238,7 +285,7 @@ function refreshForm() {
     if (def.kind === "len") { if (document.activeElement !== input) input.value = fmtLen(v); row.querySelector(".unit").textContent = unit(); }
     else if (def.kind === "angle") { if (document.activeElement !== input) input.value = trim(v, 4); row.querySelector(".unit").textContent = "°"; }
     else if (def.kind === "bool") input.checked = !!v;
-    else if (def.kind === "thread") { input.value = v; row.querySelector(".tap").textContent = `Ø${trim(toDisp(THREADS[v]), isIn() ? 4 : 2)}`; }
+    else if (def.kind === "thread") { input.value = v; const dd = v === "custom" ? getPath(P, def.path.replace(/thread$/, "dia")) : THREADS[v]; row.querySelector(".tap").textContent = `Ø${trim(toDisp(dd), isIn() ? 4 : 2)}`; }
     else if (def.kind === "holes") [...input.children].forEach((c, i) => c.setAttribute("aria-pressed", String(!!v[i])));
   }
   refreshMarks();
@@ -255,20 +302,96 @@ function refreshMarks() {
   $("#label").textContent = D.label;
   $("#liveLabel").textContent = D.label;
   $("#labelResult").textContent = D.label;
-  const v = validate(P, D);
+  const v = validate(P, D, vctx());
   showIssues(v);
   return v;
 }
 
 // ------------------------------------------------------------------ issues → jump to the parameter
 function issueItem(it, kind) {
-  return el("li", { class: kind }, el("button", { type: "button", class: "jump", title: "Go to the parameter", onclick: () => goToParam(it.paths) }, el("span", { text: it.msg }), el("span", { class: "go", "aria-hidden": "true", text: "→" })));
+  const li = el("li", { class: kind }, el("button", { type: "button", class: "jump", title: "Go to the parameter", onclick: () => goToParam(it.paths) }, el("span", { text: it.msg }), el("span", { class: "go", "aria-hidden": "true", text: "→" })));
+  const lines = kind === "err" ? rangeLines(it) : [];
+  if (lines.length) {
+    const ul = el("ul", { class: "ranges" });
+    ul.append(el("li", { class: "rhead", text: "What you can change (one at a time, the others as they are):" }));
+    for (const ln of lines) ul.append(el("li", {}, el("button", { type: "button", class: "range", title: "Go to the parameter", onclick: () => goToParam([ln.path]) }, el("span", { text: ln.text }), el("span", { class: "go", "aria-hidden": "true", text: "→" }))));
+    li.append(ul);
+  }
+  return li;
+}
+
+// ------------------------------------------------------------------ allowed ranges for an error
+const rangeCache = new Map();
+let rangeTimer = null, lastIssues = null;
+const rangeKey = (e) => JSON.stringify(P) + "|" + e.msg;
+function paramName(path) {
+  if (path === "$thickness") return "Thickness T";
+  const d = [...PARAMS, ...uploadDefs()].find((x) => x.path === path);
+  if (!d) return path;
+  return d.sym ? `${d.title} ${d.sym}` : `${d.title} (${GROUP_TITLE[d.group] || d.group})`;
+}
+const dec = () => (isIn() ? 4 : 3);
+const upTo = (mm) => { const f = 10 ** dec(); return trim(Math.floor(toDisp(mm) * f + 1e-7) / f, dec()); };
+const downTo = (mm) => { const f = 10 ** dec(); return trim(Math.ceil(toDisp(mm) * f - 1e-7) / f, dec()); };
+const angUp = (v) => trim(Math.floor(v * 1000 + 1e-7) / 1000, 3), angDown = (v) => trim(Math.ceil(v * 1000 - 1e-7) / 1000, 3);
+function fmtInterval(r, ang) {
+  const u = ang ? "°" : " " + unit(), lo = ang ? angDown(r.lo) : downTo(r.lo), hi = ang ? angUp(r.hi) : upTo(r.hi);
+  const hasLo = r.lo > -Infinity && !(r.loOpen && r.lo <= 0), hasHi = r.hi < Infinity;
+  let t = hasLo && hasHi ? `${lo} … ${hi}${u}` : hasHi ? `up to ${hi}${u}` + (r.loOpen ? " (above 0)" : "") : hasLo ? `from ${lo}${u}` : "any value";
+  const why = [];
+  if (hasLo && r.loRule) why.push(`minimum set by: ${r.loRule}`);
+  if (hasHi && r.hiRule) why.push(`maximum set by: ${r.hiRule}`);
+  return t + (why.length ? ` – ${why.join("; ")}` : "");
+}
+function rangeLines(e) {
+  if (!e.paths || !e.rule) return [];
+  const rs = rangeCache.get(rangeKey(e));
+  if (!rs) return [];
+  const out = [];
+  for (const r of rs) {
+    if (r.kind === "len" || r.kind === "angle") {
+      const now = r.kind === "angle" ? `${trim(r.cur, 3)}°` : `${fmtLen(r.cur)} ${unit()}`;
+      out.push({ path: r.path, text: `${paramName(r.path)} (now ${now}): ${fmtInterval(r, r.kind === "angle")}` });
+    } else if (r.kind === "none") {
+      const ang = !!r.path.match(/draft|angle/);
+      const parts = (r.parts || []).map((q) => `${q.rule} needs ${fmtInterval({ ...q, loRule: null, hiRule: null, loOpen: false }, ang)}`);
+      out.push({ path: r.path, text: `${paramName(r.path)}: no value fixes this on its own, the limits contradict each other – ${parts.length ? parts.join("; ") : "limited by: " + r.rules.join("; ")}. Change one of the other parameters as well.` });
+    }
+    else if (r.kind === "thread") {
+      const met = r.allowed.filter((k) => k.startsWith("M")), uni = r.allowed.length - met.length;
+      out.push({ path: r.path, text: r.allowed.length ? `${paramName(r.path)} (now ${r.cur}): ${met.length ? (met.length > 1 ? `${met[0]} … ${met[met.length - 1]}` : met[0]) : "no metric thread"}${uni ? ` and ${uni} unified thread${uni > 1 ? "s" : ""}` : ""} fit` : `${paramName(r.path)}: no thread fits – change one of the other parameters.` });
+    } else if (r.kind === "bool") {
+      if (r.fixes) out.push({ path: r.path, text: `${paramName(r.path)}: switching it ${r.cur ? "off" : "on"} fixes this.` });
+    } else if (r.kind === "inlet") {
+      const it = `Gas inlet at crest ${r.crest0}`;
+      if (r.crest !== undefined) out.push({ path: "$inlets", text: r.crest ? `${it}: crest number ${P.inlets.mode === "pairs" ? `0 … ${r.crest.hi} (±)` : `${r.crest.lo} … ${r.crest.hi}`}${r.crest.rule ? ` – limit set by: ${r.crest.rule}` : ""}` : `${it}: no crest number works.` });
+      if (r.dia !== undefined) out.push({ path: "$inlets", text: r.dia ? `${it}, diameter (now ${fmtLen(r.dia0)} ${unit()}): ${fmtInterval(r.dia, false)}` : `${it}: no diameter fixes this on its own.` });
+    }
+  }
+  return out;
+}
+function scheduleRanges(v) {
+  clearTimeout(rangeTimer);
+  const todo = v.errors.filter((e) => e.rule && !rangeCache.has(rangeKey(e)));
+  if (!todo.length) return;
+  rangeTimer = setTimeout(() => {
+    if (rangeCache.size > 200) rangeCache.clear();
+    for (const e of todo) { try { rangeCache.set(rangeKey(e), errorRanges(P, vctx(), e)); } catch (x) { rangeCache.set(rangeKey(e), []); } }
+    if (lastIssues) showIssues(lastIssues);
+  }, 220);
+}
+function buildIssueMsg(b) {
+  const titles = [...new Set((b.paths || []).map((p) => (p === "$inlets" ? "Inlets on wave crests" : p === "$connector" ? "Connector settings" : p === "$thickness" ? "Thickness" : rows.find((r) => r.def.path === p)?.def.title)).filter(Boolean))];
+  return `${b.msg}${titles.length ? ` Change one of these: ${titles.join(", ")}.` : ""} The kernel gives no exact limit for this kind of failure, so no allowed range can be shown – change one value in small steps, or go back towards the Base Model value with ↺.`;
 }
 function showIssues(v) {
+  lastIssues = v;
+  scheduleRanges(v);
+  if (buildIssue) v = { ...v, errors: [...v.errors, { msg: buildIssueMsg(buildIssue), paths: buildIssue.paths }] };
   for (const id of ["#issues", "#stageIssues", "#resultErrors"]) {
     const box = $(id);
     const errsOnly = id === "#resultErrors";
-    const sig = JSON.stringify([v.errors.map((e) => e.msg), errsOnly ? [] : v.warnings.map((w) => w.msg)]);
+    const sig = JSON.stringify([v.errors.map((e) => [e.msg, rangeCache.has(rangeKey(e))]), errsOnly ? [] : v.warnings.map((w) => w.msg), P.units]);
     if (box.dataset.sig === sig) continue; // keep the buttons alive (a click right after typing must still land)
     box.dataset.sig = sig; box.textContent = "";
     for (const e of v.errors) box.append(issueItem(e, "err"));
@@ -283,6 +406,7 @@ function goToParam(paths) {
   let target = null;
   for (const p of paths || []) {
     if (p === "$inlets") { target = inletHost; break; }
+    if (p === "$connector") { target = document.querySelector("#g-connector .upload") || $("#g-connector"); break; }
     const r = rows.find((x) => x.def.path === p && !x.row.hidden);
     if (r) { target = r.row; break; }
   }
@@ -358,17 +482,25 @@ function uploadBox(kind) {
     const buf = await f.arrayBuffer();
     name.textContent = "Reading " + f.name + "…";
     try {
-      if (kind === "connector") { const r = await call("uploadConnector", { buffer: buf, name: f.name }, [buf]); connectorName = f.name; P.connector.source = "upload"; toast(`Connector taken from ${f.name}: height ${fmtLen(r.height)}, width ${fmtLen(r.width)} ${unit()}${r.portBelow > 0 ? `, port funnel ${fmtLen(r.portBelow)} ${unit()} below the body top taken along` : ""}.`); }
+      if (kind === "connector") {
+        const r = await call("uploadConnector", { buffer: buf, name: f.name }, [buf]);
+        connectorName = f.name; P.connector.source = "upload";
+        conRec = r.rec; P.connector.upload = initialConnectorEdits(conRec); upBase = clone(P.connector.upload);
+        renderForm();
+        toast(`Connector taken from ${f.name}: height ${fmtLen(r.height)}, width ${fmtLen(r.width)} ${unit()}${r.portBelow > 0 ? `, port funnel ${fmtLen(r.portBelow)} ${unit()} below the body top taken along` : ""}. ${conRec?.mode === "param" ? "Its settings are shown below and can be changed." : "It is used exactly as uploaded."}`);
+      }
       else { const r = await call("uploadInlets", { buffer: buf }, [buf]); inletName = f.name; P.inlets.path = r.template.path; if (r.template.bendR) P.inlets.bendR = +r.template.bendR.toFixed(4); toast(`Inlet routing taken from ${f.name}: ${r.template.path.length} corner point${r.template.path.length === 1 ? "" : "s"}.`); }
       changed(); refreshForm();
     } catch (e) { name.textContent = ""; toast("This STEP file could not be used: " + e.message, true); }
     inp.value = "";
   });
-  uploads[kind] = { box, name, clear };
+  const detail = el("p", { class: "udetail", hidden: true });
+  if (kind === "connector") box.querySelector(".utext").append(detail);
+  uploads[kind] = { box, name, clear, detail: kind === "connector" ? detail : null };
   return box;
 }
 async function clearUpload(kind) {
-  if (kind === "connector") { await call("clearConnector"); connectorName = null; P.connector.source = "default"; }
+  if (kind === "connector") { await call("clearConnector"); connectorName = null; P.connector.source = "default"; P.connector.upload = null; conRec = null; upBase = null; renderForm(); }
   else { inletName = null; P.inlets.path = null; }
   changed(); refreshForm();
 }
@@ -377,6 +509,15 @@ function refreshUpload(kind) {
   const on = kind === "connector" ? P.connector.source === "upload" : !!P.inlets.path;
   u.name.textContent = on ? "In use: " + (kind === "connector" ? connectorName : inletName || "uploaded routing") : "";
   u.clear.hidden = !on;
+  if (u.detail) {
+    let t = "";
+    if (on && conRec?.mode === "param") {
+      const n = conRec.outer.length, b = conRec.bore.length, h = conRec.holes.length;
+      const fixedR = [...conRec.outer, ...conRec.bore].filter((x) => !x.editR).length;
+      t = `Recognised: a round connector with ${n} straight outer section${n === 1 ? "" : "s"}, ${b ? `${b} bore${b === 1 ? "" : "s"}` : "no straight bore"} and ${h ? `${h} screw hole${h === 1 ? "" : "s"} (${conRec.holes[0].thread === "custom" ? "Ø" + fmtLen(2 * conRec.holes[0].r) + " " + unit() : conRec.holes[0].thread})` : "no screw holes"}. The settings below are read from this file; ↺ goes back to the file value.${fixedR ? ` ${fixedR} wall${fixedR === 1 ? "" : "s"} next to a large rounded transition keep their diameter.` : ""}`;
+    } else if (on && conRec) t = `Used exactly as uploaded – its shape can't be edited here because ${conRec.reason}.`;
+    u.detail.textContent = t; u.detail.hidden = !t;
+  }
 }
 
 // ------------------------------------------------------------------ build loop
@@ -392,9 +533,10 @@ function setState(t, busy) {
 }
 async function rebuild() {
   if (!engineReady) return;
-  const v = validate(P, derive(P));
+  const v = validate(P, derive(P), vctx());
   if (v.errors.length) { setState("Not updated – fix the errors in red first.", false); setExports(false); return; }
   const snap = clone(P);
+  if (buildIssue) { buildIssue = null; refreshMarks(); }
   setState("Building your model…", true);
   const { id, promise } = callId("build", { P: snap });
   curBuild = id;
@@ -404,7 +546,12 @@ async function rebuild() {
     if (r.failed) { setState("Not updated – fix the errors in red first.", false); return; }
     if (r.stage === "final") onBuildStage({ ...r, id });
     if (r.checks) showChecks(r.checks);
-  } catch (e) { if (id === curBuild) { setState("Build failed: " + e.message, false); setExports(false); } }
+  } catch (e) {
+    if (id !== curBuild) return;
+    buildIssue = { msg: e.paths ? e.message : "The model could not be built: " + e.message, paths: e.paths || [] };
+    refreshMarks();
+    setState("Not updated – see the error in red.", false); setExports(false);
+  }
 }
 function onBuildStage(m) {
   if (m.id !== curBuild) return;
@@ -513,7 +660,12 @@ $("#shot").addEventListener("click", () => {
 $("#urmStep").addEventListener("click", async () => { const r = await fetch("assets/Urmodell.step.txt"); saveFile("Base_Model.step", "model/step", await r.blob()); });
 $("#loadJson").addEventListener("change", async (e) => {
   const f = e.target.files[0]; if (!f) return;
-  try { const j = JSON.parse(await f.text()); const np = j.parameters || j; const base = defaults(); P = Object.assign(base, np); if (P.connector.source === "upload" && !connectorName) P.connector.source = "default"; changed(); refreshForm(); toast("Parameters loaded from " + f.name + "."); }
+  try { const j = JSON.parse(await f.text()); const np = j.parameters || j; const base = defaults(); P = Object.assign(base, np); if (P.connector.source === "upload" && !connectorName) P.connector.source = "default";
+    // connector edits only fit the connector they were made for
+    const up = P.connector.upload, fits = up && conRec?.mode === "param" && up.outer?.length === conRec.outer.length && up.bore?.length === conRec.bore.length && (up.holes?.on?.length || 0) === conRec.holes.length;
+    if (P.connector.source !== "upload") P.connector.upload = null;
+    else if (!fits) P.connector.upload = conRec?.mode === "param" ? clone(upBase) : null;
+    changed(); refreshForm(); toast("Parameters loaded from " + f.name + "."); }
   catch (err) { toast("This file is not a Capillary Shaper parameter file.", true); }
   e.target.value = "";
 });

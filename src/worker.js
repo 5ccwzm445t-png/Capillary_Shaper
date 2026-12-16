@@ -3,13 +3,14 @@ import opencascade from "replicad-opencascadejs";
 import * as R from "replicad";
 import { jsPDF } from "jspdf";
 import JSZip from "jszip";
-import { defaults, makeBuilder, derive, validate } from "./model.js";
-import { extractConnector, extractInletTemplate } from "./upload.js";
+import { defaults, makeBuilder, derive, validate, THREADS, BuildError } from "./model.js";
+import { extractConnector, extractInletTemplate, recognizeConnector } from "./upload.js";
 import { makeBlueprint, sheetToSVG, sheetsToPDF } from "./blueprint.js";
 import { paramRows, blueprintNotes, makeReport, VERSION, STL_SETTINGS } from "./report.js";
 
 let OC = null, B = null, fontReady = false;
-let uploadedConnectorShape = null, uploadedConnectorName = "";
+let uploadedConnectorShape = null, uploadedConnectorName = "", uploadedConnectorFile = "", uploadedRec = null;
+const conCache = new Map(); // body height -> connector extracted from the upload
 let last = null; // { key, built, ctx }
 
 const post = (msg, transfer) => self.postMessage(msg, transfer || []);
@@ -17,8 +18,18 @@ const keyOf = (P) => JSON.stringify(P) + "|" + (uploadedConnectorShape ? uploade
 
 function connectorFor(P) {
   if (P.connector.source !== "upload" || !uploadedConnectorShape) return null;
-  return extractConnector(R, OC, uploadedConnectorShape.clone(), P.body.height);
+  let con = conCache.get(P.body.height);
+  if (!con) { con = extractConnector(R, OC, uploadedConnectorShape.clone(), P.body.height); conCache.set(P.body.height, con); }
+  const clone = { solid: con.solid.clone(), voids: con.voids.map((v) => v.clone()), info: con.info };
+  if (uploadedRec?.mode === "param" && P.connector.upload) {
+    // recognised connector: rebuilt from its profile with the edits; the port funnel below the top comes from the file
+    const u = B.uploadedConnector(P, uploadedRec, clone.voids);
+    return { ...u, info: { ...con.info, ...u.info } };
+  }
+  return clone;
 }
+const vctx = () => ({ conRec: uploadedRec });
+const conInfo = () => (uploadedConnectorShape ? { name: uploadedConnectorFile, rec: uploadedRec } : null);
 
 function meshShape(shape, tol = 0.02, ang = 0.2, withFaces = true) {
   const m = shape.mesh({ tolerance: tol, angularTolerance: ang });
@@ -52,7 +63,7 @@ const transferOf = (m) => [m.vertices.buffer, m.normals.buffer, m.triangles.buff
 function buildFull(P) {
   const k = keyOf(P);
   if (last && last.key === k && last.full) { if (!last.checks) last.checks = B.checks(P, last.built); return last; }
-  const D = derive(P), validation = validate(P, D);
+  const D = derive(P), validation = validate(P, D, vctx());
   if (validation.errors.length) return { key: k, D, validation, error: true };
   const connector = connectorFor(P);
   const opts = { fontReady, connector };
@@ -72,7 +83,7 @@ const tick = () => new Promise((r) => setTimeout(r, 0));
 // staged build for the live view: 1) everything but the engraving, shown at once; 2) engraving; 3) checks
 async function buildStaged(P, id) {
   const t = Date.now(), k = keyOf(P);
-  const D = derive(P), validation = validate(P, D);
+  const D = derive(P), validation = validate(P, D, vctx());
   if (validation.errors.length) return post({ id, ok: true, failed: true, D: dOut(D), validation });
   if (last && last.key === k && last.full) {
     const mesh = meshShape(last.built.shape, 0.01, 0.15);
@@ -84,7 +95,7 @@ async function buildStaged(P, id) {
     post({ type: "buildStage", id, stage: "preview", ms: Date.now() - t, D: dOut(D), validation, mesh: pre }, transferOf(pre));
     await tick();
     if (latestBuild !== id) return post({ id, ok: true, superseded: true });
-    for (const e of built.f.engraving) built.shape = built.shape.cut(e);
+    built.shape = built.cutEngraving(built.shape);
     finish(k, P, D, validation, built, opts, connector);
     await tick();
     if (latestBuild !== id) return post({ id, ok: true, superseded: true });
@@ -105,7 +116,7 @@ function today() {
 function ctxFor(r) {
   const D = r.D;
   return {
-    date: today(), volume: r.volume, bbox: r.bbox, checks: r.checks, validation: r.validation,
+    date: today(), volume: r.volume, bbox: r.bbox, checks: r.checks, validation: r.validation, connector: conInfo(),
     files: [`${D.fileBase}.step`, `${D.fileBase}.stl`, `${D.fileBase}_blueprint.pdf`, `${D.fileBase}_report.txt`, `${D.fileBase}_parameters.json`],
   };
 }
@@ -121,7 +132,7 @@ function blueprint(r, ctx) {
   const P = r.P, D = r.D;
   const meta = {
     label: D.label, date: ctx.date, version: VERSION, units: P.units, volumeTxt: r.volume.toFixed(1) + " mm³",
-    paramRows: paramRows(P, D), notes: blueprintNotes(P, D, ctx),
+    paramRows: paramRows(P, D, ctx.connector), notes: blueprintNotes(P, D, ctx), conRec: ctx.connector?.rec,
     connectorHeight: r.connector ? r.connector.info.height : undefined,
     connectorDia: r.connector ? Math.max(r.connector.solid.boundingBox.width, r.connector.solid.boundingBox.height) : undefined,
   };
@@ -219,11 +230,14 @@ async function handle(msg) {
   }
   if (type === "uploadConnector") {
     const shape = await R.importSTEP(new Blob([msg.buffer]));
-    const test = extractConnector(R, OC, shape.clone(), 30);
-    uploadedConnectorShape = shape; uploadedConnectorName = msg.name + ":" + msg.buffer.byteLength; last = null;
-    return post({ id, ok: true, height: test.info.height, width: Math.max(test.info.width, test.info.depth), portBelow: test.info.portBelow });
+    const test = extractConnector(R, OC, shape.clone(), 0);
+    let rec;
+    try { rec = recognizeConnector(R, OC, B, test, THREADS); } catch (e) { rec = { mode: "fixed", reason: "it could not be analysed" }; }
+    uploadedConnectorShape = shape; uploadedConnectorName = msg.name + ":" + msg.buffer.byteLength; uploadedConnectorFile = msg.name; uploadedRec = rec;
+    conCache.clear(); last = null;
+    return post({ id, ok: true, height: test.info.height, width: Math.max(test.info.width, test.info.depth), portBelow: test.info.portBelow, rec });
   }
-  if (type === "clearConnector") { uploadedConnectorShape = null; uploadedConnectorName = ""; last = null; return post({ id, ok: true }); }
+  if (type === "clearConnector") { uploadedConnectorShape = null; uploadedConnectorName = ""; uploadedConnectorFile = ""; uploadedRec = null; conCache.clear(); last = null; return post({ id, ok: true }); }
   if (type === "uploadInlets") {
     const shape = await R.importSTEP(new Blob([msg.buffer]));
     const t = extractInletTemplate(R, OC, shape);
@@ -237,6 +251,9 @@ self.onmessage = (e) => {
   if (e.data.type === "build") latestBuild = e.data.id;
   queue = queue.then(async () => {
     try { await handle(e.data); }
-    catch (err) { post({ id: e.data.id, ok: false, error: (err && err.message) || String(err) }); }
+    catch (err) {
+      if (err instanceof BuildError) post({ id: e.data.id, ok: false, error: err.message, paths: err.paths, what: err.what });
+      else post({ id: e.data.id, ok: false, error: (err && err.message) || (err && err.constructor && err.constructor.name === "Exception" ? "The CAD kernel stopped with an internal error." : String(err)) });
+    }
   });
 };

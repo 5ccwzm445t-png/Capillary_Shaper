@@ -19,6 +19,27 @@ measuring, screenshots) and export:
 The label (for example `p10 d2 a0.5 w0.5`) is built from period, diameter, amplitude and wall
 thickness. It names the files, fills the title block and is engraved on the part.
 
+## Uploaded connectors
+
+*Replace the connector* takes the connector of another STEP model (one solid, mm, Z up, capillary
+along X). Everything above the body top is used; a port funnel below the top is taken along.
+
+A **round connector** is recognised: straight walls, chamfers, cones and arcs around the port axis,
+plus vertical blind screw holes (with optional chamfer, drill tip and vent pocket). It is rebuilt
+from its profile, so its outer diameters, straight heights, bore diameters and screw holes (thread,
+depth, on/off) become fields of their own; the values read from the file are their reset values.
+A connector without holes shows no hole settings. Any other shape is used exactly as uploaded.
+
+## Build errors
+
+Impossible values are caught before building. Every red message says what exactly is wrong (with
+the numbers), jumps to the parameter, and lists for each parameter involved the range it can take
+– the other parameters held as they are – together with the rule that sets each limit (for example
+*Amplitude a: 0 … 0.714 mm – maximum set by: wave arc radius R > capillary radius d/2*). When the
+rules contradict each other for one parameter, it says what each rule needs. If the
+CAD kernel still fails, the message names the failing step (for example *cutting a gas inlet into
+the body*) and the parameters that shape it.
+
 ## Publish on GitHub Pages (free, worldwide)
 
 1. Create a new public repository on GitHub and upload the whole folder (or `git push` it).
@@ -48,6 +69,7 @@ npm run build          # bundles src/ into docs/app.js and docs/worker.js
 npm run assets         # rebuilds docs/assets from original/Urmodell.step
 node tests/test_build.mjs     # builds the default model, writes /tmp/rebuild.step
 node tests/test_variants.mjs  # nine parameter variants, validity check
+node tests/test_connector.mjs # connector recognition (Base Model as upload)
 python3 tests/compare_with_urmodell.py /tmp/rebuild.step   # needs build123d
 ```
 
@@ -56,7 +78,7 @@ python3 tests/compare_with_urmodell.py /tmp/rebuild.step   # needs build123d
 | `src/model.js` | parametric geometry, thread table, validation, wall checks |
 | `src/blueprint.js` | multi-sheet A4 drawing → SVG and PDF |
 | `src/report.js` | parameter table, check report |
-| `src/upload.js` | connector and gas-inlet routing from uploaded STEP models |
+| `src/upload.js` | connector (with recognition of round connectors) and gas-inlet routing from uploaded STEP models |
 | `src/worker.js` | CAD worker (all OpenCASCADE work) |
 | `src/app.js`, `src/params.js`, `src/viewer.js` | page, parameter catalogue with explanations, three.js viewers |
 
