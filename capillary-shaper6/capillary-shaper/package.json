@@ -1,0 +1,23 @@
+{
+  "name": "capillary-shaper",
+  "version": "1.8.0",
+  "private": true,
+  "type": "module",
+  "description": "Parametric capillary test body generator running in the browser (replicad / OpenCASCADE).",
+  "scripts": {
+    "build": "esbuild src/app.js --bundle --format=esm --minify --target=es2020 --outfile=docs/app.js && esbuild src/worker.js --bundle --format=esm --minify --target=es2020 --outfile=docs/worker.js --external:node:* && esbuild src/ranges.js --bundle --format=esm --minify --target=es2020 --outfile=docs/ranges.js",
+    "assets": "node tools/make_assets.mjs",
+    "serve": "cd docs && python3 -m http.server 8000"
+  },
+  "dependencies": {
+    "replicad": "1.2.2",
+    "replicad-opencascadejs": "1.2.1",
+    "three": "0.187.0",
+    "jspdf": "4.2.1",
+    "jszip": "3.10.2",
+    "@fontsource/open-sans": "5.3.1"
+  },
+  "devDependencies": {
+    "esbuild": "0.25.12"
+  }
+}
