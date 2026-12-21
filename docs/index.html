@@ -142,7 +142,11 @@ label.file{display:inline-flex;align-items:center}
 .sym{font-family:"Space Grotesk",sans-serif;font-style:italic;color:var(--blue2);font-weight:500}
 .info{border:0;background:none;color:#6d8cb8;font-size:17px;cursor:pointer;width:34px;height:34px;border-radius:8px;display:inline-grid;place-items:center}
 .info:hover,.info:focus-visible{color:var(--blue2);background:var(--panel2)}
-.pin{display:flex;align-items:center;gap:6px}
+.pin{display:flex;align-items:center;gap:6px;flex-wrap:wrap;justify-content:flex-end}
+.seg.mini{padding:2px}.seg.mini button{padding:4px 10px;min-height:32px;font-size:13px}
+.pin input.dia{width:90px}
+.pstep{display:flex;align-items:center;gap:8px}.pstep .sq{min-height:36px;min-width:40px;padding:4px 10px;font-size:18px;line-height:1}
+.pval{min-width:34px;text-align:center;font-size:17px;font-variant-numeric:tabular-nums}.pends{color:var(--muted);font-size:13px}
 .pin input,.pin select{width:118px;background:#081528;border:1px solid var(--line);border-radius:9px;padding:8px 10px;min-height:42px;font-size:16px;font-variant-numeric:tabular-nums;text-align:right}
 .pin select{width:auto;text-align:left}
 .pin input:focus,.pin select:focus{border-color:var(--blue);outline:none}
@@ -168,6 +172,22 @@ label.file{display:inline-flex;align-items:center}
 .chip[aria-pressed=false]{text-decoration:line-through}
 .inlets{margin-top:10px;border-top:1px solid var(--line);padding-top:10px}
 .ihead{display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;align-items:center}
+.pin select{width:auto;max-width:100%;text-align:left}
+.fxpin{justify-content:stretch}.fxpin input.fx{flex:1;width:auto;min-width:0;text-align:left;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:15px}
+.fxmsg{color:var(--amber);font-size:13px;min-height:0}.fxmsg:empty{display:none}
+.fxhelp{font-size:13px;color:var(--muted)}.fxhelp summary{cursor:pointer;padding:4px 0}.fxhelp p{margin:4px 0 0}
+.vtable{display:grid;gap:6px;margin-top:4px}
+.vth,.vtr{display:grid;grid-template-columns:repeat(var(--cols),minmax(0,1fr)) 40px;gap:6px;align-items:center}
+.vth{color:var(--muted);font-size:12px;padding:0 2px}
+.vtr input{width:100%;min-width:0;background:#081528;border:1px solid var(--line);border-radius:9px;padding:8px 6px;min-height:42px;text-align:right;font-size:15px;font-variant-numeric:tabular-nums}
+.vtr input:focus{border-color:var(--blue);outline:none}.vtr input.bad{border-color:var(--amber)}
+.capplot{margin-top:12px}.capplot svg{width:100%;height:auto;display:block}
+.capplot .pbg{fill:#081528;stroke:var(--line)}.capplot .ptube{fill:rgba(61,139,255,.28);stroke:var(--blue2);stroke-width:1}
+.capplot .pline{fill:none;stroke:var(--ink);stroke-width:1;stroke-dasharray:6 3}.capplot .pin2{stroke:var(--red);stroke-width:1.5}
+.pcap{display:flex;justify-content:space-between;gap:8px;color:var(--muted);font-size:12px;margin-top:4px;flex-wrap:wrap}
+.prow.withslider{grid-template-columns:1fr auto}.prow.withslider .pslider{grid-column:1/-1}
+.pslider{width:100%;accent-color:var(--blue);margin:2px 0 4px;height:28px;cursor:pointer}
+[hidden]{display:none!important}
 .itable{display:grid;gap:6px;margin-top:8px}
 .ith,.itr{display:grid;grid-template-columns:76px minmax(0,1fr) auto 40px;gap:8px;align-items:center}
 .ith{color:var(--muted);font-size:13px;padding:0 2px}
@@ -188,6 +208,9 @@ ul.list ul.ranges li{margin:0;padding:0;border:0;background:none;border-radius:0
 ul.list ul.ranges .rhead{font-size:12.5px;color:var(--muted);padding:4px 8px 2px}
 ul.ranges button.range{display:flex;gap:8px;justify-content:space-between;width:100%;text-align:left;background:none;border:0;color:inherit;font:inherit;font-size:13.5px;line-height:1.4;padding:4px 8px;border-radius:8px;cursor:pointer}
 ul.ranges button.range:hover,ul.ranges button.range:focus-visible{background:rgba(255,255,255,.06)}
+.tbfields{margin:10px 0 4px}.tbfields summary{cursor:pointer;color:var(--blue2);font-size:14px}
+.tbfields label{display:grid;gap:3px;font-size:13px;color:var(--muted);margin-top:8px}
+.tbfields input{background:#0a1628;border:1px solid var(--line);border-radius:8px;color:inherit;font:inherit;font-size:14px;padding:6px 8px}
 .unote{margin:4px 2px 10px;color:var(--muted);font-size:14px}
 </style>
     <p class="basenote">Prefilled values = Base Model. A blue dot marks a value you changed; ↺ sets it back to the Base Model value.</p>
@@ -278,7 +301,7 @@ footer{max-width:1440px;margin:0 auto;padding:20px clamp(14px,3vw,28px) 40px;col
         <div class="exports">
           <button type="button" class="btn" data-export="step">STEP<small>exact geometry · AP242</small></button>
           <button type="button" class="btn ghost" data-export="stl">STL<small>max. deviation 0.001 mm</small></button>
-          <button type="button" class="btn ghost" data-export="pdf">Blueprint PDF<small>4 × A4, ISO</small></button>
+          <button type="button" class="btn ghost" data-export="pdf">Blueprint PDF<small>5 × A4, ISO</small></button>
           <button type="button" class="btn ghost" data-export="report">Check report<small>TXT</small></button>
           <button type="button" class="btn ghost" data-export="json">Parameters<small>JSON, to load again</small></button>
           <button type="button" class="btn ghost" data-export="all">All files<small>ZIP</small></button>
@@ -293,7 +316,16 @@ footer{max-width:1440px;margin:0 auto;padding:20px clamp(14px,3vw,28px) 40px;col
       </div>
       <div class="box">
         <h3>Blueprint</h3>
-        <p>Views, sections A–A, B–B, C–C, details Y and Z, parameter table and notes on A4 sheets.</p>
+        <p>Five A4 sheets to ISO 128, ISO 129-1, ISO 5457 and ISO 7200: views, sections A–A, B–B, C–C, details Z and Y, parameters and general notes.</p>
+        <details class="tbfields"><summary>Title block entries</summary>
+          <p class="hint">Optional. They are printed in the ISO 7200 title block and kept in this browser.</p>
+          <label>Legal owner<input id="tb_owner" type="text" autocomplete="organization" placeholder="Company or institute"></label>
+          <label>Created by<input id="tb_creator" type="text" autocomplete="name"></label>
+          <label>Approved by<input id="tb_approver" type="text"></label>
+          <label>Document status<input id="tb_status" type="text" list="tb_status_list" placeholder="e.g. In work, Released"></label>
+          <datalist id="tb_status_list"><option value="In work"><option value="Approved"><option value="Released"><option value="Withdrawn"></datalist>
+          <label>Material<input id="tb_material" type="text" placeholder="e.g. Clear Resin V5"></label>
+        </details>
         <button type="button" class="btn ghost" id="bpPreview">Show the sheets</button>
         <div class="sheets" id="bpSheets"></div>
       </div>
