@@ -29,9 +29,65 @@ which replaced DIN 406-10/-11/-12: values in mm without unit, Ø and R, dimensio
 outline and 7 mm apart, smaller dimensions inside) and ISO 3098 (lettering). Tolerancing ISO 8015 and
 ISO 14405-1 are stated; no tolerances are specified. In Switzerland these standards apply as SN EN ISO.
 
+Layout rules applied to every model: tangent edges (where faces meet without a kink, e.g. between the
+arcs of the capillary or a bend and a straight inlet) are not drawn; sections show no background
+silhouettes through cut holes; leaders meet the outline at an angle and never run along a wall or
+through a narrow channel (the note moves to another side, the leader starts on the outer wall);
+positions of gas inlets are dimensioned from their axis, extended as a centre line; angles too small
+for the arrows get the arrows outside; detail letters and angle values are placed where they touch no
+lines or hatching; centre marks of small circles are continuous narrow lines.
+
+## Sensor screw holes
+
+The four holes always run through the inner floor corner of the sensor cutout and end level with
+it, so they follow the floor width. *Axis offset from corner* moves the axis sideways, *Extra depth
+beyond the corner* drills deeper (or less deep); the angle turns the holes about their end. The total
+depth from the sensor face is derived. Every screw hole group can be sized by thread (tap drill) or by
+a free diameter.
+
+## Whole number of periods
+
+With *Whole number of periods* switched on, the length is always N × p: the end faces cut the
+capillary on a crest (N even) or in a valley (N odd). + / − add or remove one period.
+
+## Centre-line profiles
+
+*Centre-line profile* sets the shape of the capillary centre line; a crest always sits at the body
+centre and the section stays round and perpendicular to the centre line everywhere:
+
+- **Tangent arcs** (Base Model) – circular arcs that touch each other, built exactly.
+- **Sine** – z = a·cos(2πx/p).
+- **Sine power** – z = a·sign(cos φ)·(1 − (1 − |cos φ|)^n): n = 1 is the sine; larger n flattens the
+  crests and steepens the flanks towards a square wave, with a finite bend everywhere.
+- **Free formula z(s)** – any function of s (position from the left end, sensor side).
+
+Sine, sine power and formula centre lines are modelled as a chain of tangent circular arcs within
+1 µm of the exact curve, with one single arc over every crest and valley (no seam where a gas inlet
+meets the capillary). Formulas are read by a small safe parser (no code is run): + − * / ^, s, L, d0,
+p0, a0, pi, e, sin, cos, tan, exp, ln, log, sqrt, abs, min, max, pow, tanh, clamp, step, smoothstep, lerp.
+
+## Changes along the length
+
+*Along the length* lets d, p and a change from the left end to the right end: a smooth transition
+(start, length, new values; S-shaped blend), segments (constant stretches, smooth blends in the gaps),
+values at points (monotone cubic curve that never overshoots) or formulas d(s), p(s), a(s). The crests
+follow the phase ∫ds/p(s); the gas inlets stay on their crest numbers. A changing diameter is swept
+with a radius law. The checks cover the local bend radius against the local capillary radius, loops
+touching each other, the room in height and thickness (the thickness rule uses the largest diameter
+under the sensor floor), and invalid formula values. A side-view plot shows the centre line, the
+capillary outline and the inlet positions while you type.
+
+## Connector types
+
+*Connector type* chooses the **LNF type** (Base Model connector with four screw holes), the **KF type**
+(Ø30 flange on a Ø20 neck, bores Ø12.3 and Ø10, no screw holes; read from
+`docs/assets/kf_connector.step.txt`) or an **own STEP file**. Every connector dimension has a slider
+from half to double the type's own value; the field next to it takes any value. Each type keeps its
+own settings when you switch.
+
 ## Uploaded connectors
 
-*Replace the connector* takes the connector of another STEP model (one solid, mm, Z up, capillary
+*Own STEP file* takes the connector of another STEP model (one solid, mm, Z up, capillary
 along X). Everything above the body top is used; a port funnel below the top is taken along.
 
 A **round connector** is recognised: straight walls, chamfers, cones and arcs around the port axis,

@@ -14,7 +14,7 @@
 //   ISO 8015, ISO 14405-1  GPS fundamental rules (independence principle), default linear size
 // Paper space: mm, y down. Model views: (u, v) with v up, scaled by the view scale.
 import { drawingToPolylines } from "./draw2d.js";
-import { holeDia, inletCrests, inletDiaFor, INCH, connectorGeometry } from "./model.js";
+import { holeDia, inletCrests, inletDiaFor, INCH, connectorGeometry, sensorHoleGeom } from "./model.js";
 
 const PW = 297, PH = 210; // A4 landscape (ISO 216)
 const FRAME = { l: 20, t: 10, r: 10, b: 10 }; // ISO 5457
@@ -28,6 +28,7 @@ const TB = { w: 180, h: 36, strip: 9 }; // title block + strip above it
 
 // ------------------------------------------------------------------ text metrics (Helvetica ≈ ISO 3098 type B)
 const CW = { ".": 0.278, ",": 0.278, " ": 0.278, "-": 0.333, "–": 0.556, "×": 0.584, "Ø": 0.778, "°": 0.4, ":": 0.278, "(": 0.333, ")": 0.333, "/": 0.278, "±": 0.584, "\"": 0.355, "'": 0.191, "·": 0.278 };
+const profileName = (P) => ({ arcs: "tangent arcs", sine: "sine", power: `sine power n = ${+(+P.capillary.n).toFixed(3)}`, formula: "free formula z(s)" })[P.capillary.profile || "arcs"];
 export function textW(s, h = TXT) {
   let w = 0;
   for (const ch of String(s)) {
@@ -103,12 +104,43 @@ class View {
 
 // projection of a shape; edges lying on the clip window of a partial view are drawn narrow (ISO 128: boundary of a
 // partial or detail view = continuous narrow line)
-function project(R, shape, cam, clipUV = null) {
+// Hidden-line projection to polylines (view plane coordinates).
+// Drawn: sharp visible edges and, outside sections, the visible outlines (silhouettes) of curved faces.
+// Not drawn (ISO 128-30/-40, ISO 128-50): tangent (smooth) edges between faces that meet without a kink –
+// e.g. the joints between the arcs of the capillary or a bend and the straight part of a gas inlet – and, in
+// sections and details, background silhouettes seen through cut holes.
+function hlrPolylines(R, shape, pc, { outlines = true } = {}) {
+  const OC = R.getOC();
+  // mark the edges between faces that meet tangentially, so the hidden-line algorithm lists them apart
+  try { (OC.BRepLib.EncodeRegularity_1 || OC.BRepLib.EncodeRegularity)(shape.wrapped, 1e-3); } catch (e) { /* drawn as sharp edges */ }
+  const algo = new OC.HLRBRep_Algo();
+  algo.Add(shape.wrapped, 0);
+  const proj = new OC.HLRAlgo_Projector(pc.wrapped);
+  algo.Projector(proj); algo.Update(); algo.Hide();
+  const h = new OC.HLRBRep_HLRToShape(algo);
+  const comps = [h.VCompound()];
+  if (outlines) comps.push(h.OutLineVCompound());
+  const out = [];
+  for (const cp of comps) {
+    if (!cp || cp.IsNull()) continue;
+    let shp; try { shp = R.cast(cp); } catch (e) { continue; }
+    for (const e of shp.edges) {
+      try { OC.BRepLib.BuildCurves3d(e.wrapped); } catch (x) { /* already has a 3D curve */ }
+      if (e.geomType === "LINE") { const a = e.startPoint, b = e.endPoint; out.push([[a.x, a.y], [b.x, b.y]]); continue; }
+      const n = Math.max(4, Math.min(160, Math.ceil(e.length / 0.15)));
+      const pts = [];
+      for (let i = 0; i <= n; i++) { const p = e.pointAt(i / n); pts.push([p.x, p.y]); }
+      out.push(pts);
+    }
+  }
+  [h, proj, algo].forEach((o) => { try { o.delete(); } catch (x) { /* ignore */ } });
+  return out;
+}
+function project(R, shape, cam, clipUV = null, section = false) {
   const pc = new R.ProjectionCamera([0, 0, 0], cam.dir, cam.x);
-  const { visible } = R.drawProjection(shape, pc);
   const vis = [], thin = [];
   const onClip = (pl) => clipUV && [0, 1].some((k) => [clipUV[0][k], clipUV[1][k]].some((c) => pl.every((p) => Math.abs(p[k] - c) < 1e-3)));
-  for (const pl of drawingToPolylines(visible)) (onClip(pl) ? thin : vis).push(pl);
+  for (const pl of hlrPolylines(R, shape, pc, { outlines: !section })) (onClip(pl) ? thin : vis).push(pl);
   return { vis, thin };
 }
 function sectionFaces(half, axis, value) {
@@ -161,8 +193,52 @@ function hatch(S, polys, spacing = 2, angle = 45) { // ISO 128-3: narrow lines a
 
 // ------------------------------------------------------------------ rendering a view at a scale
 // Returns the items relative to the view origin (model u = v = 0) and their bounding box.
+// segments of the drawn geometry (paper coordinates), for placing letters and leaders clear of it
+function geomSegs(V, P) {
+  const segs = [];
+  for (const pl of [...V.vis, ...V.thin]) for (let i = 1; i < pl.length; i++) segs.push([P(pl[i - 1]), P(pl[i])]);
+  for (const f of V.faces) for (const pl of f) for (let i = 1; i < pl.length; i++) segs.push([P(pl[i - 1]), P(pl[i])]);
+  return segs;
+}
+const segDist = (p, [a, b]) => {
+  const d = [b[0] - a[0], b[1] - a[1]], l2 = d[0] * d[0] + d[1] * d[1];
+  const t = l2 ? Math.max(0, Math.min(1, ((p[0] - a[0]) * d[0] + (p[1] - a[1]) * d[1]) / l2)) : 0;
+  return Math.hypot(p[0] - a[0] - t * d[0], p[1] - a[1] - t * d[1]);
+};
+const segsCross = (p, q, [a, b]) => {
+  const o = (u, v, w) => (v[0] - u[0]) * (w[1] - u[1]) - (v[1] - u[1]) * (w[0] - u[0]);
+  return o(p, q, a) * o(p, q, b) < 0 && o(a, b, p) * o(a, b, q) < 0;
+};
+// is the point inside a section face (hatched)?
+const insideFaces = (pt, facesP) => facesP.some((f) => {
+  let n = 0;
+  for (const pl of f) for (let i = 1; i < pl.length; i++) { const [a, b] = [pl[i - 1], pl[i]]; if ((a[1] > pt[1]) !== (b[1] > pt[1]) && pt[0] < a[0] + ((pt[1] - a[1]) * (b[0] - a[0])) / (b[1] - a[1])) n++; }
+  return n % 2 === 1;
+});
 function renderView(V, s) {
   const S = new Sheet(""), P = ([u, v]) => [s * u, -s * v];
+  const SEG = geomSegs(V, P), FACES = V.faces.map((f) => f.map((pl) => pl.map(P)));
+  // how badly a text box would sit on the drawing: lines through it, hatching under it
+  // a segment touching the rectangle (grown by m)
+  const segInRect = ([a, b], x0, y0, x1, y1, m = 0.6) => {
+    x0 -= m; y0 -= m; x1 += m; y1 += m;
+    const inR = (p) => p[0] >= x0 && p[0] <= x1 && p[1] >= y0 && p[1] <= y1;
+    if (inR(a) || inR(b)) return true;
+    const E = [[[x0, y0], [x1, y0]], [[x1, y0], [x1, y1]], [[x1, y1], [x0, y1]], [[x0, y1], [x0, y0]]];
+    return E.some(([p, q]) => segsCross(a, b, [p, q]));
+  };
+  const boxCost = (x0, y0, x1, y1) => {
+    let c = 0;
+    const ctr = [(x0 + x1) / 2, (y0 + y1) / 2];
+    for (const sg of SEG) if (segInRect(sg, x0, y0, x1, y1)) c += 2;
+    for (const it of S.items) {
+      if (it.t === "text") { const q = itemBox(it); if (!(q[2] < x0 - 0.5 || q[0] > x1 + 0.5 || q[3] < y0 - 0.5 || q[1] > y1 + 0.5)) c += 5; continue; }
+      const pts = it.t === "line" ? [it.a, it.b] : it.t === "poly" ? it.pts : null;
+      if (pts) for (let i = 1; i < pts.length; i++) if (segInRect([pts[i - 1], pts[i]], x0, y0, x1, y1)) { c += 1; break; }
+    }
+    if (insideFaces(ctr, FACES)) c += 3;
+    return c;
+  };
   for (const pl of V.vis) S.poly(pl.map(P), LW.wide);
   for (const pl of V.thin) S.poly(pl.map(P), LW.narrow);
   for (const f of V.faces) hatch(S, f.map((pl) => pl.map(P)));
@@ -171,7 +247,8 @@ function renderView(V, s) {
     const A = P(a), B = P(b), d = [B[0] - A[0], B[1] - A[1]], L = Math.hypot(...d) || 1, e = [(d[0] / L) * 3, (d[1] / L) * 3];
     S.line([A[0] - e[0], A[1] - e[1]], [B[0] + e[0], B[1] + e[1]], LW.narrow, CHAIN);
   }
-  for (const { c, r } of V.crosses) { const C = P(c), e = s * r + 2; S.line([C[0] - e, C[1]], [C[0] + e, C[1]], LW.narrow, CHAIN); S.line([C[0], C[1] - e], [C[0], C[1] + e], LW.narrow, CHAIN); }
+  // centre marks (ISO 128-24): 2 mm beyond the circle; on small circles as continuous narrow lines
+  for (const { c, r } of V.crosses) { const C = P(c), e = s * r + 2, dash = s * r * 2 < 12 ? null : CHAIN; S.line([C[0] - e, C[1]], [C[0] + e, C[1]], LW.narrow, dash); S.line([C[0], C[1] - e], [C[0], C[1] + e], LW.narrow, dash); }
   // cutting planes (ISO 128-3): narrow chain, wide at the ends, arrows in the viewing direction, capital letters
   // only the wide end strokes outside the outline are drawn (the narrow chain through the view is omitted)
   for (const c of V.cuts) {
@@ -188,7 +265,14 @@ function renderView(V, s) {
   // detail circles (ISO 128-3): narrow circle, capital letter
   for (const c of V.circles) {
     const C = P(c.c), r = s * c.r; S.circle(C, r, LW.narrow);
-    S.text([C[0] - r * 0.75 - 2.5, C[1] - r * 0.75 - 1], c.letter, 3.5);
+    // the letter next to the circle, where it touches the fewest lines and no hatching
+    let best = null;
+    for (const d of [r + 3.2, r + 5.5]) for (let k = 0; k < 16; k++) {
+      const t = (k * Math.PI) / 8 + Math.PI * 0.75, q = [C[0] + d * Math.cos(t), C[1] - d * Math.sin(t)];
+      const cost = boxCost(q[0] - 1.6, q[1] - 2, q[0] + 1.6, q[1] + 2) + k * 0.01 + (d - r) * 0.1;
+      if (!best || cost < best.cost) best = { q, cost };
+    }
+    S.text([best.q[0], best.q[1] + 1.75], c.letter, 3.5);
   }
   // ---- linear dimensions in lanes around the geometry box
   const lanes = { top: [], bottom: [], left: [], right: [] };
@@ -220,24 +304,51 @@ function renderView(V, s) {
       else { S.line([x, lo - ARW - 3 - tw - 1], [x, hi + ARW + 3]); S.arrow([x, lo], [0, 1]); S.arrow([x, hi], [0, -1]); S.text([x - 1, lo - ARW - 3], d.text, TXT, { rot: -90, anchor: "start" }); }
     }
   }
-  // ---- angular dimensions (local)
-  for (const a of V.angs) {
-    const C = P(a.c), r = a.r, pts = [], n = 24;
-    for (let i = 0; i <= n; i++) { const t = ((a.a0 + ((a.a1 - a.a0) * i) / n) * Math.PI) / 180; pts.push([C[0] + r * Math.cos(t), C[1] - r * Math.sin(t)]); }
-    S.poly(pts, LW.narrow);
-    a.legs.forEach((on, k) => { if (!on) return; const t = (([a.a0, a.a1][k]) * Math.PI) / 180; S.line(C, [C[0] + (r + EXT) * Math.cos(t), C[1] - (r + EXT) * Math.sin(t)], LW.narrow); });
-    const tg = (deg, sg) => { const t = (deg * Math.PI) / 180; return [-Math.sin(t) * sg, -Math.cos(t) * sg]; };
-    S.arrow(pts[0], tg(a.a0, -Math.sign(a.a1 - a.a0))); S.arrow(pts[n], tg(a.a1, Math.sign(a.a1 - a.a0)));
-    const span = a.a1 - a.a0, tmDeg = Math.abs(span) >= 25 ? (a.a0 + a.a1) / 2 : a.a1 + Math.sign(span) * 14;
-    const tm = (tmDeg * Math.PI) / 180, tr = r + 2.5 + textW(a.text) / 2 * Math.abs(Math.cos(tm));
-    S.text([C[0] + tr * Math.cos(tm), C[1] - tr * Math.sin(tm) + TXT / 2], a.text);
-  }
   // ---- leader notes, outside the dimension lanes
   const laneEdge = (side) => (rowsUsed[side] ? ROW0 + extra[side] + ROWN * (rowsUsed[side] - 1) + 6 : 7 + extra[side]);
   const lineH = TXT * 1.6;
   const placed = { top: [], bottom: [], left: [], right: [] };
   const notes = V.notes.map((nt) => ({ ...nt, T: P(nt.tip), w: Math.max(...nt.lines.map((l) => textW(l))) + 2 }));
   const gcx = (g[0] + g[2]) / 2;
+  // ISO 128-22: a leader ends on an outline with an arrowhead and must meet it at an angle, never run along
+  // it or through a narrow passage. The outline at the tip decides the side of the note.
+  for (const nt of notes) {
+    const near = SEG.filter((sg) => segDist(nt.T, sg) < 0.6);
+    if (!near.length) continue;
+    const dirs = near.map(([a, b]) => { const d = [b[0] - a[0], b[1] - a[1]], l = Math.hypot(...d) || 1; return [d[0] / l, d[1] / l]; });
+    const target = (side) => (side === "top" ? [nt.T[0] + 3, g[1] - laneEdge("top")] : side === "bottom" ? [nt.T[0] + 3, g[3] + laneEdge("bottom")] : side === "left" ? [g[0] - laneEdge("left"), nt.T[1]] : [g[2] + laneEdge("right"), nt.T[1]]);
+    const score = (side) => {
+      let T = nt.T;
+      const q = target(side);
+      let d = [q[0] - T[0], q[1] - T[1]], l = Math.hypot(...d) || 1;
+      const ang = Math.min(...dirs.map((u) => (Math.acos(Math.min(1, Math.abs((u[0] * d[0] + u[1] * d[1]) / l))) * 180) / Math.PI));
+      // a narrow channel: the leader would first cross the opposite wall – then it starts on that wall instead
+      let bt = Infinity, bs = null;
+      for (const sg of SEG) {
+        if (segDist(T, sg) < 0.6) continue;
+        const [a, b] = sg, e = [b[0] - a[0], b[1] - a[1]], den = d[0] * e[1] - d[1] * e[0];
+        if (Math.abs(den) < 1e-12) continue;
+        const t = ((a[0] - T[0]) * e[1] - (a[1] - T[1]) * e[0]) / den, u = ((a[0] - T[0]) * d[1] - (a[1] - T[1]) * d[0]) / den;
+        if (t > 0 && u >= 0 && u <= 1 && t < bt) { bt = t; bs = sg; }
+      }
+      if (bs && bt * l < 6) {
+        const [a, b] = bs, e = [b[0] - a[0], b[1] - a[1]], le = Math.hypot(...e) || 1;
+        if (dirs.some((u) => Math.abs(u[0] * e[0] + u[1] * e[1]) / le > 0.94)) { T = [T[0] + d[0] * bt, T[1] + d[1] * bt]; d = [q[0] - T[0], q[1] - T[1]]; l = Math.hypot(...d) || 1; }
+      }
+      const p2 = [T[0] + (d[0] / l) * 6, T[1] + (d[1] / l) * 6];
+      const crossings = SEG.filter((sg) => segDist(T, sg) > 0.6 && segsCross(T, p2, sg)).length;
+      // all outlines the leader crosses on its way, and its length
+      const all = SEG.filter((sg) => segDist(T, sg) > 0.6 && segsCross(T, q, sg)).length;
+      return { ang, crossings, all, l, T };
+    };
+    const order = [nt.side, ...["top", "bottom", "left", "right"].filter((x) => x !== nt.side)];
+    let best = null;
+    for (const side of order) {
+      const sc = score(side), val = (sc.ang >= 35 ? 100 : sc.ang) - sc.crossings * 30 - sc.all * 2 - sc.l / 25 - (side === nt.side ? 0 : 1);
+      if (!best || val > best.val) best = { side, val, T: sc.T };
+    }
+    nt.side = best.side; nt.T = best.T;
+  }
   for (const side of ["top", "bottom", "left", "right"]) {
     const hor = side === "top" || side === "bottom";
     const groups = hor ? [notes.filter((nt) => nt.side === side && nt.T[0] >= gcx), notes.filter((nt) => nt.side === side && nt.T[0] < gcx)] : [notes.filter((nt) => nt.side === side)];
@@ -267,6 +378,38 @@ function renderView(V, s) {
       placed[side].push(nt);
     }
     });
+  }
+  // ---- angular dimensions (local)
+  for (const a of V.angs) {
+    const C = P(a.c), r = a.r, pts = [], n = 24;
+    for (let i = 0; i <= n; i++) { const t = ((a.a0 + ((a.a1 - a.a0) * i) / n) * Math.PI) / 180; pts.push([C[0] + r * Math.cos(t), C[1] - r * Math.sin(t)]); }
+    S.poly(pts, LW.narrow);
+    a.legs.forEach((on, k) => { if (!on) return; const t = (([a.a0, a.a1][k]) * Math.PI) / 180; S.line(C, [C[0] + (r + EXT) * Math.cos(t), C[1] - (r + EXT) * Math.sin(t)], LW.narrow); });
+    const tg = (deg, sg) => { const t = (deg * Math.PI) / 180; return [-Math.sin(t) * sg, -Math.cos(t) * sg]; };
+    const span = a.a1 - a.a0, sgn = Math.sign(span) || 1, arcLen = (Math.abs(span) * Math.PI * r) / 180;
+    const at = (deg, rr = r) => { const t = (deg * Math.PI) / 180; return [C[0] + rr * Math.cos(t), C[1] - rr * Math.sin(t)]; };
+    let textDegs;
+    if (arcLen >= 2 * ARW + 1.5) {
+      // room between the legs: arrows inside, pointing outwards
+      S.arrow(pts[0], tg(a.a0, -sgn)); S.arrow(pts[n], tg(a.a1, sgn));
+      textDegs = [(a.a0 + a.a1) / 2, a.a1 + sgn * 16, a.a0 - sgn * 16];
+    } else {
+      // too short (ISO 129-1): arrows outside, pointing at the legs, with short arc extensions
+      const ext = ((ARW + 2.5) / r) * (180 / Math.PI), e0 = [], e1 = [];
+      for (let i = 0; i <= 8; i++) { e0.push(at(a.a0 - sgn * (ext * i) / 8)); e1.push(at(a.a1 + sgn * (ext * i) / 8)); }
+      S.poly(e0, LW.narrow); S.poly(e1, LW.narrow);
+      S.arrow(pts[0], tg(a.a0, sgn)); S.arrow(pts[n], tg(a.a1, -sgn));
+      textDegs = [a.a1 + sgn * (ext + 10), a.a0 - sgn * (ext + 10), (a.a0 + a.a1) / 2];
+    }
+    // the value where it touches the fewest lines and no hatching
+    let best = null;
+    for (const deg of [...textDegs, ...textDegs.map((x) => x + 12), ...textDegs.map((x) => x - 12)]) for (const dr of [2.5, 4.5, 7]) {
+      const tm = (deg * Math.PI) / 180, w = textW(a.text), tr = r + dr + (w / 2) * Math.abs(Math.cos(tm));
+      const q = [C[0] + tr * Math.cos(tm), C[1] - tr * Math.sin(tm)];
+      const cost = boxCost(q[0] - w / 2, q[1] - TXT / 2, q[0] + w / 2, q[1] + TXT / 2) + dr * 0.08 + Math.abs(deg - textDegs[0]) * 0.004;
+      if (!best || cost < best.cost) best = { q, cost };
+    }
+    S.text([best.q[0], best.q[1] + TXT / 2], a.text);
   }
   // ---- view designation above the view (ISO 128-3): "A–A", "Z (5:1)"
   const b0 = boxOf(S.items);
@@ -373,11 +516,14 @@ export function makeBlueprint(R, B, built, P, meta, buildOpts = {}) {
   const log = meta.log || (() => {});
   const clipped = (min, max) => { log("section"); return B.build(P, { ...buildOpts, clip: [min, max] }).shape; };
   const U = P.units, F = (v) => fmtLen(v, U), A = (v) => `${+(+v).toFixed(3)}°`; // angles stay in degrees
+  const HN = (h) => (h.thread === "custom" ? "Ø" + F(h.dia) : h.thread); // hole size: thread or free diameter
   const L = P.body.length, H = P.body.height, T = D.T, C = P.connector, c = P.capillary, Sn = P.sensor;
   const conH = meta.connectorHeight ?? C.height, conD = meta.connectorDia ?? C.dia;
   const EPS = 0.003, big = 4 * Math.max(L, H + conH, T, 50);
   const sheets = [], N = 5;
-  const zCap = D.zm + c.a;
+  // capillary at the body centre (x = 0, where B–B cuts) and at the left end face (s = 0)
+  const zCap = D.waveZ(0), d0 = D.dAt(0), dEndL = D.dAt(L / 2);
+  const plain = D.plain;
   const footnote = (S, lines) => {
     let y = NOTE_AREA.y0 + 3;
     for (const l of lines) for (const w of wrap(l, NOTE_AREA.x1 - NOTE_AREA.x0)) { if (y > NOTE_AREA.y1) return; S.text([NOTE_AREA.x0, y], w, TXT, { anchor: "start" }); y += TXT * 1.6; }
@@ -401,12 +547,12 @@ export function makeBlueprint(R, B, built, P, meta, buildOpts = {}) {
       FV.dim("right", [-fw, T / 2, zs - fh], [-fw, T / 2, zs + fh], F(Sn.floorH));
       if (!Sn.centered) { FV.centre([fw + 3, 0, zs], [-fw - 3, 0, zs]); FV.dim("right", [-L / 2, 0, -H / 2], [-fw - 3, 0, zs], F(zs + H / 2)); }
       if (f.sensorHoles.length) {
-        const Hs = Sn.holes, fx = Hs.axisX + T / 2 / Math.tan((Hs.angle * Math.PI) / 180), r = holeDia(Hs) / 2;
+        const Hs = Sn.holes, SG = sensorHoleGeom(P, D), fx = SG.face[0], r = SG.r;
         for (const sx of [-1, 1]) for (const sz of [1, -1]) FV.cross([sx * fx, T / 2, zs + sz * Hs.spacing / 2], r);
         FV.dim("right", [-fx, T / 2, zs - Hs.spacing / 2], [-fx, T / 2, zs + Hs.spacing / 2], F(Hs.spacing));
         const zC = zs + Hs.spacing / 2;
         FV.cut([L / 2, 0, zC], [-L / 2, 0, zC], "C", [0, 1]);
-        FV.note([fx + r * 0.7, T / 2, zC + r * 0.7], [`${f.sensorHoles.length}× ${Hs.thread}`, `depth ${F(Hs.depth)} along`, `the axis (C–C)`], "left");
+        FV.note([fx + r * 0.7, T / 2, zC + r * 0.7], [`${f.sensorHoles.length}× ${HN(Hs)}`, `to the floor corner`, `(see C–C)`], "left");
       }
     }
     if (P.engraving.enabled) FV.note([P.engraving.size * 1.5, T / 2, -H / 2 + P.engraving.baseline + P.engraving.size * 0.3], ["Engraving", `(note 6, sheet ${N})`], "left", "dot");
@@ -419,24 +565,24 @@ export function makeBlueprint(R, B, built, P, meta, buildOpts = {}) {
       for (const [x, y] of [[-q, -q], [-q, q], [q, -q], [q, q]]) TV.cross([x, y, H / 2 + conH], hr);
       TV.dim("bottom", [q, q, H / 2 + conH], [-q, q, H / 2 + conH], F(ch.pitch));
       TV.dim("right", [-q, -q, H / 2 + conH], [-q, q, H / 2 + conH], F(ch.pitch));
-      if (on) TV.note([-q - hr * 0.7, -q - hr * 0.7, H / 2 + conH], [`${on}× ${ch.thread}, depth ${F(ch.depth)}`, `chamfer ${F(ch.chamfer)}×45°`, `vent pocket ${F(ch.vent)}`], "right");
+      if (on) TV.note([-q - hr * 0.7, -q - hr * 0.7, H / 2 + conH], [`${on}× ${HN(ch)}, depth ${F(ch.depth)}`, `chamfer ${F(ch.chamfer)}×45°`, `vent pocket ${F(ch.vent)}`], "right");
     } else if (meta.conRec?.mode === "param" && C.upload) {
       const G = connectorGeometry(meta.conRec, C.upload), on = G.holes.filter((h) => h.on);
       for (const h of on) TV.cross([h.x, h.y, H / 2 + conH], h.r);
       const xs = [...new Set(on.map((h) => +h.x.toFixed(4)))].filter((x) => x < 0), ys = [...new Set(on.map((h) => +h.y.toFixed(4)))].filter((y) => y > 0);
       for (const x of xs) TV.dim("bottom", [0, conD / 2, H / 2 + conH], [x, conD / 2, H / 2 + conH], F(-x));
       for (const y of ys) TV.dim("right", [-conD / 2, 0, H / 2 + conH], [-conD / 2, y, H / 2 + conH], F(y));
-      if (on.length) TV.note([on[0].x, on[0].y - on[0].r, H / 2 + conH], [`${on.length}× ${C.upload.holes.thread === "custom" ? "Ø" + F(2 * on[0].r) : C.upload.holes.thread}, depth ${F(C.upload.holes.depth)}`, "with vent pocket"], "right");
+      if (on.length) TV.note([on[0].x, on[0].y - on[0].r, H / 2 + conH], [`${on.length}× ${HN(C.upload.holes)}, depth ${F(C.upload.holes.depth)}`, "with vent pocket"], "right");
     }
     // left view (end face at +X)
     const E = P.endHoles, dE = holeDia(E), nE = E.on.filter(Boolean).length;
     for (const sz of [1, -1]) for (const sy of [-1, 1]) LV.cross([L / 2, sy * E.dy, D.zOut + sz * E.dz], dE / 2);
-    LV.cross([L / 2, 0, D.zOut], c.d / 2);
+    LV.cross([L / 2, 0, D.zOut], dEndL / 2);
     LV.dim("bottom", [L / 2, -E.dy, D.zOut - E.dz], [L / 2, E.dy, D.zOut - E.dz], F(2 * E.dy));
     LV.dim("right", [L / 2, E.dy, D.zOut - E.dz], [L / 2, E.dy, D.zOut + E.dz], F(2 * E.dz));
     LV.dim("right", [L / 2, T / 2, -H / 2], [L / 2, 0, D.zOut], F(D.zOut + H / 2));
-    if (nE) LV.note([L / 2, E.dy - dE * 0.35, D.zOut + E.dz + dE * 0.35], [`${nE}× ${E.thread}`, `depth ${F(E.depth)}`, "both end faces", `vent pocket ${F(E.vent)}`], "top");
-    LV.note([L / 2, -c.d * 0.35, D.zOut - c.d * 0.35], [`Ø${F(c.d)}`, "capillary"], "bottom");
+    if (nE) LV.note([L / 2, E.dy - dE * 0.35, D.zOut + E.dz + dE * 0.35], [`${nE}× ${HN(E)}`, `depth ${F(E.depth)}`, "both end faces", `vent pocket ${F(E.vent)}`], "top");
+    LV.note([L / 2, -dEndL * 0.35, D.zOut - dEndL * 0.35], [`Ø${F(dEndL)}`, "capillary"], "bottom");
     // scale and arrangement: front view, top view below it, left view to its right (ISO 5456-2)
     let best = null;
     for (const [a, b] of SCALES) {
@@ -469,52 +615,73 @@ export function makeBlueprint(R, B, built, P, meta, buildOpts = {}) {
     log("section A–A");
     const halfA = clipped([-big, -big, -big], [big, EPS, big]);
     const AA = new View(CAM.front, "A–A");
-    Object.assign(AA, project(R, halfA, CAM.front));
+    Object.assign(AA, project(R, halfA, CAM.front, null, true));
     AA.faces = sectionFaces(halfA, 1, EPS).map((fc) => fc.map((pl) => pl.map((p) => AA.uv(p))));
     AA.wave = D.wavePts(-L / 2, L / 2).map(([x, z]) => AA.uv([x, 0, z]));
     AA.centre([L / 2, 0, D.zm], [-L / 2, 0, D.zm]);
     AA.dim("right", [-L / 2, 0, -H / 2], [-L / 2, 0, D.zm], F(D.zm + H / 2));
     AA.dim("left", [L / 2, 0, -H / 2], [L / 2, 0, D.zOut], F(D.zOut + H / 2));
     const I = P.inlets, crests = inletCrests(P);
-    AA.note([I.mainDia / 2, 0, H / 2 + conH * 0.5], [`Main inlet Ø${F(I.mainDia)}`, C.source === "default" ? `port cone Ø${F(I.mainDia)} to Ø${F(I.mainDia + C.portWiden)}, chamfer ${F(C.portChamfer)}` : "port as uploaded"], "top");
+    AA.note([I.mainDia / 2, 0, H / 2 + conH * 0.5], [`Main inlet Ø${F(I.mainDia)}`, C.source === "default" ? `port cone Ø${F(I.mainDia)} to Ø${F(I.mainDia + C.portWiden)}, chamfer ${F(C.portChamfer)}` : C.source === "kf" ? "KF type connector port" : "port as uploaded"], "top");
     if (crests.length) {
-      const zU = H / 2 - I.upperDepth, zL = zCap + I.lowerHeight;
-      const ks = [...new Set(crests)].filter((k) => k !== 0 && !(I.mode === "pairs" && k < 0));
-      for (const k of ks) AA.dim("top", [0, 0, H / 2 + conH], [k * c.p, 0, I.path ? H / 2 : zL], F(Math.abs(k * c.p)));
+      const zU = H / 2 - I.upperDepth, zL = (k) => D.crestZ(k) + I.lowerHeight;
+      // positions: with a constant period the pairs are symmetric; otherwise both sides are dimensioned
+      const sym = plain || (!D.cap.pVaries && P.capillary.profile !== "formula");
+      const ks = [...new Set(crests)].filter((k) => k !== 0 && !(sym && I.mode === "pairs" && k < 0) && Number.isFinite(D.crestX(k)));
+      // inlet positions: dimensioned to the axis of the vertical inlet leg, whose centre line is extended to the top
+      // face (ISO 129-1: a centre line may serve as extension line) – no extension line runs through the channel
+      for (const k of ks) {
+        if (!I.path) AA.centre([D.crestX(k), 0, D.crestZ(k)], [D.crestX(k), 0, H / 2]);
+        AA.dim("top", [0, 0, H / 2 + conH], [D.crestX(k), 0, H / 2], F(Math.abs(D.crestX(k))));
+      }
       if (!I.path) {
         AA.dim("right", [-L / 2, 0, H / 2], [0, 0, zU], F(I.upperDepth));
-        const k0 = Math.max(...crests.map((k) => Math.abs(k)));
-        AA.dim("right", [-k0 * c.p, 0, zCap], [-k0 * c.p, 0, zL], F(I.lowerHeight));
+        const k0 = -Math.max(...crests.map((k) => Math.abs(k)));
+        const kk = crests.includes(k0) || I.mode === "pairs" ? k0 : -k0;
+        if (Number.isFinite(D.crestX(kk))) AA.dim("right", [D.crestX(kk), 0, D.crestZ(kk)], [D.crestX(kk), 0, zL(kk)], F(I.lowerHeight));
       }
       const groups = [...new Set(crests.map((k) => (I.mode === "pairs" ? Math.abs(k) : k)))];
       for (const k of groups) {
-        const xc = k * c.p, d = inletDiaFor(P, k);
-        AA.note([xc - d / 2, 0, zCap + I.lowerHeight * 0.3], [`Inlet at crest ${I.mode === "pairs" && k ? "±" + k : k}: Ø${F(d)}`, `bend radius R${F(I.bendR)}${I.path ? ", uploaded routing" : ""}`], "bottom");
+        const xc = D.crestX(k), d = inletDiaFor(P, k);
+        if (!Number.isFinite(xc)) continue;
+        AA.note([xc - d / 2, 0, D.crestZ(k) + I.lowerHeight * 0.3], [`Inlet at crest ${I.mode === "pairs" && k ? "±" + k : k}: Ø${F(d)}`, `bend radius R${F(I.bendR)}${I.path ? ", uploaded routing" : ""}`], "bottom");
       }
     }
-    AA.note([c.p * 0.5, 0, D.zm - c.a - c.d / 2], [`Capillary Ø${F(c.d)}`, `wave p ${F(c.p)}, a ${F(c.a)} (detail Z)`], "bottom");
-    AA.detail([0, 0, D.zm], Math.max(0.8 * c.p, c.a + c.d / 2 + 1.5), "Z");
+    // local wave values around the centre (detail Z)
+    const p0 = plain || P.capillary.profile === "formula" ? c.p : D.cap.pAt(0), a0 = plain ? c.a : D.cap.aAt(0);
+    const near = D.wavePts(-0.75 * p0, 0.75 * p0);
+    const zNlo = Math.min(...near.map(([x, z]) => z - D.dAt(x) / 2)), zNhi = Math.max(...near.map(([x, z]) => z + D.dAt(x) / 2));
+    const zNote = plain ? D.zm - c.a - c.d / 2 : Math.min(...D.wavePts(0, 0.6 * p0).map(([x, z]) => z - D.dAt(x) / 2));
+    AA.note([p0 * 0.5, 0, zNote], plain ? [`Capillary Ø${F(c.d)}`, `wave p ${F(c.p)}, a ${F(c.a)} (detail Z)`] : [`Capillary: ${profileName(P)}`, `${D.cap.dVaries || D.cap.pVaries || D.cap.aVaries ? "d, p, a change along the length (sheet 5)" : `Ø${F(c.d)}, p ${F(c.p)}, a ${F(c.a)}`}`], "bottom");
+    AA.detail([0, 0, (zNlo + zNhi) / 2], Math.max(0.8 * p0, (zNhi - zNlo) / 2 + 1.5), "Z");
     const lay = fitScales((s) => ({ parts: [[withWave(AA, s), 0, 0]] })) || { s: 0.1, parts: [[withWave(AA, 0.1), 0, 0]], o: [AREA.x0, AREA.y0] };
     const S = new Sheet("Section A–A");
     put(S, lay);
     frame(S, meta, 2, N, scaleTxt(lay.s));
     sheets.push(S);
     // detail Z (drawn on sheet 4)
-    const wx = 0.75 * c.p, zlo = D.zm - c.a - c.d / 2 - 1.5, zhi = D.zm + c.a + c.d / 2 + 1.5;
+    const wx = 0.75 * p0, zlo = zNlo - 1.5, zhi = zNhi + 1.5;
     log("detail Z");
     const detZ = clipped([-wx, -big, zlo], [wx, EPS, zhi]);
     const Z = new View(CAM.front);
-    Object.assign(Z, project(R, detZ, CAM.front, [[-wx, zlo], [wx, zhi]]));
+    Object.assign(Z, project(R, detZ, CAM.front, [[-wx, zlo], [wx, zhi]], true));
     Z.faces = sectionFaces(detZ, 1, EPS).map((fc) => fc.map((pl) => pl.map((p) => Z.uv(p))));
     Z.wave = D.wavePts(-wx, wx).map(([x, z]) => Z.uv([x, 0, z]));
     Z.centre([wx, 0, D.zm], [-wx, 0, D.zm]);
-    if (c.a > 0) {
+    if (plain && c.a > 0) {
       Z.dim("top", [c.p / 2, 0, D.zm - c.a], [-c.p / 2, 0, D.zm - c.a], F(c.p));
       Z.dim("right", [-wx, 0, D.zm], [0, 0, zCap], F(c.a));
       const xr = Math.min(D.R * Math.cos(Math.PI / 2 - 0.35), 0.45 * c.p / 2);
       Z.note([-xr, 0, zCap - D.R + Math.sqrt(D.R * D.R - xr * xr)], [`R${F(D.R)} centre line`, "(tangent arcs)"], "bottom", "arrow");
     }
-    Z.dim("left", [0, 0, zCap - c.d / 2], [0, 0, zCap + c.d / 2], "Ø" + F(c.d));
+    if (!plain && P.capillary.profile !== "formula" && a0 > 0) {
+      // local period between the neighbouring valleys and the local amplitude
+      const xv1 = D.cap.crestX(0) + (D.cap.crestX(1) - D.cap.crestX(0)) / 2, xv0 = D.cap.crestX(0) - (D.cap.crestX(0) - D.cap.crestX(-1)) / 2;
+      if (Math.abs(xv1 - xv0) < 2 * wx) Z.dim("top", [xv1, 0, D.zm - a0], [xv0, 0, D.zm - a0], F(xv1 - xv0));
+      Z.dim("right", [-wx, 0, D.zm], [0, 0, zCap], F(zCap - D.zm));
+      Z.note([0.45 * p0, 0, D.waveZ(0.45 * p0)], [profileName(P), "centre line"], "bottom", "arrow");
+    }
+    Z.dim("left", [0, 0, zCap - d0 / 2], [0, 0, zCap + d0 / 2], "Ø" + F(d0));
     Zview = Z;
   }
 
@@ -523,34 +690,34 @@ export function makeBlueprint(R, B, built, P, meta, buildOpts = {}) {
     log("section B–B");
     const halfB = clipped([-big, -big, -big], [EPS, big, big]);
     const BB = new View(CAM.side, "B–B");
-    Object.assign(BB, project(R, halfB, CAM.side));
+    Object.assign(BB, project(R, halfB, CAM.side, null, true));
     BB.faces = sectionFaces(halfB, 0, EPS).map((fc) => fc.map((pl) => pl.map((p) => BB.uv(p))));
     BB.dim("bottom", [0, -T / 2, -H / 2], [0, T / 2, -H / 2], F(T));
-    BB.cross([0, 0, zCap], c.d / 2);
+    BB.cross([0, 0, zCap], d0 / 2);
     if (Sn.enabled) {
       const zs = D.zs, fh = Sn.floorH / 2, tTB = Math.tan((Sn.draftTB * Math.PI) / 180);
       BB.dim("bottom", [0, D.yFloor, zs - fh], [0, T / 2, zs - fh - Sn.depth * tTB], F(Sn.depth));
       BB.dim("right", [0, D.yFloor, zs - fh], [0, D.yFloor, zs + fh], F(Sn.floorH));
       BB.ang([0, D.yFloor, zs + fh], 0, Sn.draftTB, A(Sn.draftTB), 10, [true, false]);
-      BB.detail([0, D.yFloor / 2, zCap], c.d / 2 + Sn.w + 1.2, "Y");
+      BB.detail([0, D.yFloor / 2, zCap], d0 / 2 + (D.yFloor - d0 / 2) + 1.2, "Y");
     }
     let CC = null;
     if (Sn.enabled && f.sensorHoles.length) {
       log("section C–C");
-      const Hs = Sn.holes, ang = Hs.angle, zC = D.zs + Hs.spacing / 2 + 0.002, r = holeDia(Hs) / 2;
-      const fx = Hs.axisX + T / 2 / Math.tan((ang * Math.PI) / 180);
+      const Hs = Sn.holes, ang = Hs.angle, zC = D.zs + Hs.spacing / 2 + 0.002, SG = sensorHoleGeom(P, D), r = SG.r;
+      const fx = SG.face[0];
       const xr = Math.min(L / 2, Math.max(fx + 2 * r + 3, Sn.floorW / 2 + Sn.depth * Math.tan((Sn.draftSide * Math.PI) / 180) + 4));
       const halfC = clipped([-xr, -T / 2 - 1, zC - 3], [xr, T / 2 + 1, zC]);
       CC = new View(CAM.top, "C–C");
-      Object.assign(CC, project(R, halfC, CAM.top, [[-xr, -T / 2], [xr, T / 2]]));
+      Object.assign(CC, project(R, halfC, CAM.top, [[-xr, -T / 2], [xr, T / 2]], true));
       CC.faces = sectionFaces(halfC, 2, zC).map((fc) => fc.map((pl) => pl.map((p) => CC.uv(p))));
       CC.centre([xr, 0, zC], [-xr, 0, zC]);
-      for (const sx of [-1, 1]) CC.centre([sx * Hs.axisX, 0, zC], [sx * fx, T / 2, zC]);
-      CC.dim("top", [0, 0, zC], [-Hs.axisX, 0, zC], F(Hs.axisX));
+      for (const sx of [-1, 1]) CC.centre([sx * SG.E[0], SG.E[1], zC], [sx * fx, T / 2, zC]);
       CC.dim("bottom", [Sn.floorW / 2, D.yFloor, zC], [-Sn.floorW / 2, D.yFloor, zC], F(Sn.floorW));
-      CC.ang([-Hs.axisX, 0, zC], -ang, 0, A(ang), 14, [false, false]);
+      CC.ang([-SG.C[0], SG.C[1], zC], -ang, 0, A(ang), 14, [false, true]);
       CC.ang([-Sn.floorW / 2, D.yFloor, zC], -90, -90 + Sn.draftSide, A(Sn.draftSide), 12, [true, false]);
-      CC.note([-fx + r * 0.6, T / 2 - r * 0.6 - 0.2, zC], [`${f.sensorHoles.length}× ${Hs.thread}, depth ${F(Hs.depth)} along the axis`, `vertical spacing ${F(Hs.spacing)} (sheet 1)`], "bottom");
+      const pos = [Hs.cornerOffset ? `hole axis ${F(Hs.cornerOffset)} beside the floor corner` : "hole axis through the floor corner", Hs.extraDepth ? `ends ${F(Hs.extraDepth)} beyond the corner` : "ends level with the corner"];
+      CC.note([-fx + r * 0.6, T / 2 - r * 0.6 - 0.2, zC], [`${f.sensorHoles.length}× ${HN(Hs)}, depth ${F(SG.depth)}`, ...pos, `vertical spacing ${F(Hs.spacing)} (sheet 1)`], "bottom");
     }
     const arrange = (s) => {
       const rb = renderView(BB, s);
@@ -574,14 +741,14 @@ export function makeBlueprint(R, B, built, P, meta, buildOpts = {}) {
     // detail Y (drawn on sheet 4)
     if (Sn.enabled) {
       log("detail Y");
-      const y0 = -c.d / 2 - 1.2, y1 = D.yFloor + 1.6, z0 = zCap - c.d / 2 - 1.6, z1 = zCap + c.d / 2 + 1.6;
+      const y0 = -d0 / 2 - 1.2, y1 = D.yFloor + 1.6, z0 = zCap - d0 / 2 - 1.6, z1 = zCap + d0 / 2 + 1.6;
       const det = clipped([-big, y0, z0], [EPS, y1, z1]);
       const Y = new View(CAM.side);
-      Object.assign(Y, project(R, det, CAM.side, [[y0, z0], [y1, z1]]));
+      Object.assign(Y, project(R, det, CAM.side, [[y0, z0], [y1, z1]], true));
       Y.faces = sectionFaces(det, 0, EPS).map((fc) => fc.map((pl) => pl.map((p) => Y.uv(p))));
-      Y.cross([0, 0, zCap], c.d / 2);
-      Y.dim("left", [0, 0, zCap - c.d / 2], [0, 0, zCap + c.d / 2], "Ø" + F(c.d));
-      Y.dim("bottom", [0, c.d / 2, zCap], [0, D.yFloor, z0 + 0.3], F(Sn.w));
+      Y.cross([0, 0, zCap], d0 / 2);
+      Y.dim("left", [0, 0, zCap - d0 / 2], [0, 0, zCap + d0 / 2], "Ø" + F(d0));
+      Y.dim("bottom", [0, d0 / 2, zCap], [0, D.yFloor, z0 + 0.3], F(D.yFloor - d0 / 2));
       Yview = Y;
     }
   }
@@ -624,7 +791,7 @@ export function makeBlueprint(R, B, built, P, meta, buildOpts = {}) {
     log("isometric");
     const S = new Sheet("Parameters and general notes");
     const pc = new R.ProjectionCamera([0, 0, 0], [-0.62, 0.62, 0.48]);
-    const pls = drawingToPolylines(R.drawProjection(shape, pc).visible);
+    const pls = hlrPolylines(R, shape, pc);
     let bx0 = Infinity, bx1 = -Infinity, by0 = Infinity, by1 = -Infinity;
     for (const pl of pls) for (const [x, y] of pl) { bx0 = Math.min(bx0, x); bx1 = Math.max(bx1, x); by0 = Math.min(by0, y); by1 = Math.max(by1, y); }
     const isoW = 110, isoH = 48, ix0 = AREA.x1 - isoW, iy0 = AREA.y0 + 2;
